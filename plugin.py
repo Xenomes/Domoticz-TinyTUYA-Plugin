@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.4" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.5" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.4</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.5</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -3323,10 +3323,18 @@ class BasePlugin:
 
                 if dev_type == 'vacuum':
                     if Command == 'Off' and Unit == 1:
-                        SendCommandTuya(DeviceID, 'power_go', False)
+                        # Support both power_go (old) and switch_go (Redkey R10)
+                        if searchCode('switch_go', properties[DeviceID]['functions']):
+                            SendCommandTuya(DeviceID, 'switch_go', False)
+                        else:
+                            SendCommandTuya(DeviceID, 'power_go', False)
                         UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                     elif Command == 'On' and Unit == 1:
-                        SendCommandTuya(DeviceID, 'power_go', True)
+                        # Support both power_go (old) and switch_go (Redkey R10)
+                        if searchCode('switch_go', properties[DeviceID]['functions']):
+                            SendCommandTuya(DeviceID, 'switch_go', True)
+                        else:
+                            SendCommandTuya(DeviceID, 'power_go', True)
                         UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
                     elif Command == 'Set Level' and Unit == 3:
                         mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
@@ -3340,6 +3348,36 @@ class BasePlugin:
                         mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
                         SendCommandTuya(DeviceID, 'cistern', mode[int(Level / 10)])
                         UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'Off' and Unit == 13:
+                        SendCommandTuya(DeviceID, 'pause', False)
+                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'On' and Unit == 13:
+                        SendCommandTuya(DeviceID, 'pause', True)
+                        UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
+                    elif Command == 'Off' and Unit == 14:
+                        SendCommandTuya(DeviceID, 'seek', False)
+                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'On' and Unit == 14:
+                        SendCommandTuya(DeviceID, 'seek', True)
+                        UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
+                    elif Command == 'Off' and Unit == 15:
+                        SendCommandTuya(DeviceID, 'dust_collection_switch', False)
+                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'On' and Unit == 15:
+                        SendCommandTuya(DeviceID, 'dust_collection_switch', True)
+                        UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
+                    elif Command == 'Off' and Unit == 16:
+                        SendCommandTuya(DeviceID, 'cruise_switch', False)
+                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'On' and Unit == 16:
+                        SendCommandTuya(DeviceID, 'cruise_switch', True)
+                        UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
+                    elif Command == 'Off' and Unit == 17:
+                        SendCommandTuya(DeviceID, 'fan_boost_switch', False)
+                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                    elif Command == 'On' and Unit == 17:
+                        SendCommandTuya(DeviceID, 'fan_boost_switch', True)
+                        UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
 
                 if dev_type == 'purifier':
                     if Command == 'Off' and Unit == 1:
@@ -5784,7 +5822,8 @@ def onHandleThread(startup, local, target_dev_id=None):
                         #     DomoticzEx.Unit(Name=f"{dev['name']} (Temperature + Humidity)", DeviceID=dev_id, Unit=8, Type=82, Subtype=5, Used=1).Create()
 
                     if dev_type == 'vacuum':
-                        if createDevice(dev_id, 1) and searchCode('power_go', FunctionProperties):
+                        # Support both power_go (old) and switch_go (Redkey R10)
+                        if createDevice(dev_id, 1) and (searchCode('power_go', FunctionProperties) or searchCode('switch_go', FunctionProperties)):
                             Log(event='create', message='Create device Robot vacuum')
                             DomoticzEx.Unit(Name=f"{dev['name']} Running", DeviceID=dev_id, Unit=1, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
                         if createDevice(dev_id, 2) and searchCode('switch_charge', FunctionProperties):
@@ -5834,24 +5873,55 @@ def onHandleThread(startup, local, target_dev_id=None):
                                     options['LevelNames'] = '|'.join(mode)
                                     options['SelectorStyle'] = '0' if len(mode) < 5 else '1'
                             DomoticzEx.Unit(Name=f"{dev['name']} (Cistern)", DeviceID=dev_id, Unit=5, Type=244, Subtype=62, Switchtype=18, Options=options, Used=1).Create()
-                        if createDevice(dev_id, 6) and searchCode('status', StatusProperties):
+                        if createDevice(dev_id, 6) and (searchCode('status', StatusProperties) or searchCode('status', FunctionProperties)):
+                            # For Redkey R10, status is an Enum with many values
+                            if searchCode('status', FunctionProperties):
+                                for item in FunctionProperties:
+                                    if item['code'] == 'status':
+                                        the_values = json.loads(item['values'])
+                                        mode = []
+                                        if item['type'] == 'Bitmap':
+                                            mode.extend(the_values['label'])
+                                        else:
+                                            mode.extend(the_values['range'])
+                                        options = {}
+                                        options['LevelOffHidden'] = 'true'
+                                        options['LevelActions'] = ''
+                                        options['LevelNames'] = '|'.join(mode)
+                                        options['SelectorStyle'] = '1' if len(mode) >= 5 else '0'
+                                        DomoticzEx.Unit(Name=f"{dev['name']} (Status)", DeviceID=dev_id, Unit=6, Type=244, Subtype=62, Switchtype=18, Options=options, Used=1).Create()
+                            else:
                                 DomoticzEx.Unit(Name=f"{dev['name']} (Status)", DeviceID=dev_id, Unit=6, Type=243, Subtype=19, Used=1).Create()
                         if createDevice(dev_id, 7) and searchCode('electricity_left', StatusProperties):
                                 DomoticzEx.Unit(Name=f"{dev['name']} (Electricity left)", DeviceID=dev_id, Unit=7, Type=243, Subtype=6, Used=1).Create()
-                        if createDevice(dev_id, 8) and searchCode('edge_brush', StatusProperties):
+                        if createDevice(dev_id, 8) and (searchCode('edge_brush', StatusProperties) or searchCode('edge_brush_life', StatusProperties)):
                             options = {}
                             options['Custom'] = '1;Hour'
-                            DomoticzEx.Unit(Name=f"{dev['name']} (Edge brush))", DeviceID=dev_id, Unit=8, Type=243, Subtype=31, Options=options, Used=1).Create()
-                        if createDevice(dev_id, 9) and searchCode('roll_brush', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Edge brush)", DeviceID=dev_id, Unit=8, Type=243, Subtype=31, Options=options, Used=1).Create()
+                        if createDevice(dev_id, 9) and (searchCode('roll_brush', StatusProperties) or searchCode('roll_brush_life', StatusProperties)):
                             options = {}
                             options['Custom'] = '1;Hour'
-                            DomoticzEx.Unit(Name=f"{dev['name']} (Roll brush))", DeviceID=dev_id, Unit=9, Type=243, Subtype=31, Options=options, Used=1).Create()
-                        if createDevice(dev_id, 10) and searchCode('filter', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Roll brush)", DeviceID=dev_id, Unit=9, Type=243, Subtype=31, Options=options, Used=1).Create()
+                        if createDevice(dev_id, 10) and (searchCode('filter', StatusProperties) or searchCode('filter_life', StatusProperties)):
                             options = {}
                             options['Custom'] = '1;Hour'
-                            DomoticzEx.Unit(Name=f"{dev['name']} (Filter))", DeviceID=dev_id, Unit=10, Type=243, Subtype=31, Options=options, Used=1).Create()
-                        if createDevice(dev_id, 11) and searchCode('fault', StatusProperties):
-                                DomoticzEx.Unit(Name=f"{dev['name']} (Fault)", DeviceID=dev_id, Unit=11, Type=243, Subtype=19, Image=13, Used=1).Create()
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Filter)", DeviceID=dev_id, Unit=10, Type=243, Subtype=31, Options=options, Used=1).Create()
+                        if createDevice(dev_id, 11) and (searchCode('rag_life', StatusProperties)):
+                            options = {}
+                            options['Custom'] = '1;Hour'
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Rag brush)", DeviceID=dev_id, Unit=11, Type=243, Subtype=31, Options=options, Used=1).Create()
+                        if createDevice(dev_id, 12) and searchCode('fault', StatusProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Fault)", DeviceID=dev_id, Unit=12, Type=243, Subtype=19, Image=13, Used=1).Create()
+                        if createDevice(dev_id, 13) and searchCode('pause', FunctionProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Pause)", DeviceID=dev_id, Unit=13, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
+                        if createDevice(dev_id, 14) and searchCode('seek', FunctionProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Seek)", DeviceID=dev_id, Unit=14, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
+                        if createDevice(dev_id, 15) and searchCode('dust_collection_switch', FunctionProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Dust collection)", DeviceID=dev_id, Unit=15, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
+                        if createDevice(dev_id, 16) and searchCode('cruise_switch', FunctionProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Cruise)", DeviceID=dev_id, Unit=16, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
+                        if createDevice(dev_id, 17) and searchCode('fan_boost_switch', FunctionProperties):
+                                DomoticzEx.Unit(Name=f"{dev['name']} (Fan boost)", DeviceID=dev_id, Unit=17, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
 
                     if dev_type == 'multifunctionalarm':
                         if createDevice(dev_id, 1):
@@ -7176,18 +7246,39 @@ def onHandleThread(startup, local, target_dev_id=None):
                             update_value_device('type_of_equipment', 15)
 
                         if dev_type == 'vacuum':
+                            # Support both old and new naming conventions (e.g., Redkey R10)
                             update_bool_device('power_go', 1)
+                            update_bool_device('switch_go', 1)  # Redkey R10 uses switch_go
                             update_bool_device('switch_charge', 2)
                             update_select_device('mode', 3)
                             update_select_device('suction', 4)
                             update_select_device('cistern', 5)
-                            update_text_device('status', 6)
+                            # Redkey R10 status is an Enum (string values) in FunctionProperties
+                            # Check which device type was created and use appropriate update method
+                            if checkDevice(dev_id, 6):
+                                if Devices[dev_id].Units[6].Type == 244:  # Selector device
+                                    update_select_device('status', 6)
+                                else:  # Text device
+                                    # For text devices with Enum status, just show the string value directly
+                                    if searchCode('status', StatusProperties) or searchCode('status', FunctionProperties):
+                                        value = StatusDeviceTuya('status')
+                                        if value is not None and str(value) != str(Devices[dev_id].Units[6].sValue):
+                                            UpdateDomoticz(dev_id, 6, str(value).replace('_', ' ').capitalize(), 1, 0)
                             update_value_device('electricity_left', 7)
+                            update_value_device('battery_percentage', 7)  # Redkey R10 uses battery_percentage
                             update_value_device('edge_brush', 8)
+                            update_value_device('edge_brush_life', 8)  # Redkey R10 uses edge_brush_life
                             update_value_device('roll_brush', 9)
+                            update_value_device('roll_brush_life', 9)  # Redkey R10 uses roll_brush_life
                             update_value_device('filter', 10)
-                            update_value_device('electricity_left', 7)
-                            update_text_device('fault', 11)
+                            update_value_device('filter_life', 10)  # Redkey R10 uses filter_life
+                            update_value_device('rag_life', 11)  # Redkey R10 rag brush
+                            update_text_device('fault', 12)
+                            update_bool_device('pause', 13)
+                            update_bool_device('seek', 14)
+                            update_bool_device('dust_collection_switch', 15)
+                            update_bool_device('cruise_switch', 16)
+                            update_bool_device('fan_boost_switch', 17)
                             battery_device()
 
                         if dev_type == 'multifunctionalarm':

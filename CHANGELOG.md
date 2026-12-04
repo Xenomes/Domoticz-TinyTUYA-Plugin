@@ -171,3 +171,4 @@
 | 3.3.2 | Hybrid control, Pulsar realtime, credits |
 | 3.3.3 | Fix multi-gang switch commands |
 | 3.3.4 | Add Led Strip #237 |
+| 3.3.5 | Add Redkey R10 device (vacuum cleaner) #236 |
