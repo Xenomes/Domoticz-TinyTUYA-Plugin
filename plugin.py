@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.5" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.6" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.5</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.6</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2133,6 +2133,10 @@ def CloudFallback(dev_id, dev_name, now):
         cloud = tuya.getstatus(dev_id)
         ResultValue = cloud.get('result') or []
         cloud_status_time[dev_id] = now
+        # Update the cached result with fresh cloud values so subsequent
+        # heartbeats (before the interval expires) return the fresh values
+        # instead of reverting to older held values
+        result[dev_id] = ResultValue
         return ResultValue, True
     except Exception as e:
         Debug(device=dev_id, name=dev_name, event="cloud fallback", message=f"failed: {e}")
