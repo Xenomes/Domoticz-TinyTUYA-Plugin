@@ -1504,6 +1504,29 @@ treating it as motion would pulse the sensor on every poll.
 - **Colour writes need `UpdateProperties=True`.** Without it the colour
   is only held in memory and is lost on restart (fixed in 3.2.6).
 
+### Countdown timers
+
+**Status:** Countdown timer DPs (`countdown`, `countdown_1`, `countdown_2`, etc.) are **not implemented** in the plugin and should remain so.
+
+**Reasoning:**
+- Countdown timers are device-side features that operate independently of Domoticz.
+- The Tuya app handles countdown configuration directly; the device firmware manages the countdown and turns off the device when it expires.
+- Implementing countdown in Domoticz would require:
+  - Creating additional selector units for each countdown DP.
+  - Storing countdown state in the plugin configuration.
+  - Handling edge cases when the device-side countdown expires but Domoticz shows an active timer.
+  - Complexity that adds no functional value beyond what the Tuya app already provides.
+
+**What to do instead:**
+- Users should configure countdown timers through the Tuya app.
+- The plugin reads the current countdown status as part of normal device polling (the DP value appears in the status), but does not expose it for control.
+- If a future use case emerges that justifies countdown control, it must be designed with a clear implementation plan first, including:
+  - How to sync device-side countdown expiration with Domoticz.
+  - Whether to create a dedicated unit or use an existing one.
+  - How to handle conflicts when the device is controlled from both Domoticz and the Tuya app.
+
+**Do not add countdown control units.** This decision is intentional to avoid unnecessary complexity.
+
 ### Camera motion event
 - The camera has no boolean motion DP. Only the Raw DP
   `movement_detect_pic` is a motion signal, and only via *change*.
