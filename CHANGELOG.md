@@ -173,3 +173,5 @@
 | 3.3.4 | Add Led Strip #237 |
 | 3.3.5 | Add Redkey R10 device (vacuum cleaner) #236 |
 | 3.3.6 | Fix stale values with cloud #235 |
+| 3.3.7 | Support dehumidifiers that report `range` instead of `step` (Vibrix DryFlow20 Pro) |
+| 3.3.8 | Fix Smart Led Strip colour/brightness (#237): decode the v2 6-byte colour frame on `colour_data`, choose the write layout from the device's reported value, and use `colour_data`'s `v` for brightness when there is no `bright_value` DP |

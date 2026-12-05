@@ -1225,15 +1225,17 @@ fallback. See `SendCommandTuya()` in `_do_send()`:
 ```python
 if actual_function_name in ('colour_data', 'colour_data_v2') and isinstance(actual_status, dict) and 'h' in actual_status:
     h, s, v = int(actual_status['h']), int(actual_status['s']), int(actual_status['v'])
+    v2_layout = colour_data_layout_v2(ID, sendfunction)   # detect from reported value
+    source_v2 = s > 255 or v > 255
+    if v2_layout:
+        # v2: 6 bytes HHHH SSSS VVVV
+        hex_colour = f"{h16:04x}{s16:04x}{v16:04x}"
+    else:
+        # v1: 7 bytes RR GG BB HHHH SS VV
+        hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
     if hasattr(d, 'set_colour'):
         d.set_colour(r, g, b)               # Tuya's helper builds the format
     else:
-        if actual_function_name == 'colour_data':
-            # v1: 7 bytes RR GG BB HHHH SS VV
-            hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
-        else:
-            # v2: 6 bytes HHHH SSSS VVVV
-            hex_colour = f"{h16:04x}{s16:04x}{v16:04x}"
         d.set_status(hex_colour, int(dp_id))
 ```
 
@@ -1244,8 +1246,24 @@ path is what actually runs. **Do not assume `set_colour` exists.**
 
 Also important: `v1` and `v2` have **different byte layouts**. Emitting
 the v1 layout for a v2 device (or vice versa) produces a colour that
-the device silently ignores. Always branch on the DP code, never on
-`s > 255`.
+the device silently ignores.
+
+**The DP name is not always reliable.** Most v2 devices use the code
+`colour_data_v2`, but the Smart Led Strip (category `dd`, product_id
+`htvilqbp8xfctgke`, issue #237) reports the **v2 6-byte frame on
+`colour_data`**. Branching on the DP code alone sends it a v1 7-byte
+frame, which the device silently ignores (colour does not change, and
+after a command the strip can look "off"). Use
+`colour_data_layout_v2(dev_id, function)` instead: it prefers the
+actual reported value (6-byte hex → v2, 7-byte hex → v1, JSON s/v > 255
+→ v2) and falls back to the schema. On read, `decode_colour_data()`
+likewise decodes by byte length, not by DP name.
+
+Devices with `colour_data` but **no** `bright_value`/`temp_value`
+(the same Smart Led Strip) have no separate brightness DP: brightness
+is the `v` component of `colour_data`. A `Set Level` therefore has to
+keep the current `h`/`s` and only change `v` (see `_colour_hs_from_raw()`
+and the `Set Level` fallback in `onCommand`).
 
 ### `colour_code` selection
 

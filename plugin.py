@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.6" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.8" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.6</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.8</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2342,28 +2342,10 @@ class BasePlugin:
                     elif searchCode('Light', function):
                         switch = 'Light'
 
-                    # Check if colour_data uses v2 scaling (max = 1000)
-                    colour_data_v2 = False
-                    for item in function:
-                        if item['code'] == 'colour_data_v2':
-                            colour_data_v2 = True
-                            break
-                        if item['code'] == 'colour_data':
-                            try:
-                                values = json.loads(item['values'])
-                                if values.get('v', {}).get('max', 255) == 1000:
-                                    colour_data_v2 = True
-                                    break
-                            except Exception:
-                                pass
-                        if item['code'] in ('bright_value', 'bright_value_1', 'bright_value_2'):
-                            try:
-                                values = json.loads(item['values'])
-                                if values.get('max', 0) >= 1000:
-                                    colour_data_v2 = True
-                                    break
-                            except Exception:
-                                pass
+                    # Check of de kleurwaarde v2-schaling gebruikt (s/v 0..1000).
+                    # Niet alleen op de DP-naam vertrouwen: de Smart Led Strip
+                    # rapporteert v2 op `colour_data` (issue #237).
+                    use_v1000 = colour_data_layout_v2(DeviceID, function)
 
                     if Command == 'Off':
                         SendCommandTuya(DeviceID, switch, False)
@@ -2380,6 +2362,35 @@ class BasePlugin:
                             SendCommandTuya(DeviceID, switch, True)
                             SendCommandTuya(DeviceID, 'bright_value', Level)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                        elif searchCode('colour_data', function) or searchCode('colour_data_v2', function):
+                            # Geen aparte helderheids-DP: bij een RGB-strip is de
+                            # helderheid de 'v' van colour_data (issue #237). Behoud
+                            # de gekozen kleur en pas alleen de helderheid aan.
+                            colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
+                            h = s = None
+                            if len(Color) != 0 and Color.get('m') == 3:
+                                if use_v1000:
+                                    h, s, _ = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
+                                else:
+                                    h, s, _ = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
+                            if h is None:
+                                raw_cd = None
+                                for it in (result.get(DeviceID) or []):
+                                    if it.get('code') in ('colour_data', 'colour_data_v2'):
+                                        raw_cd = it.get('value')
+                                        break
+                                hs = _colour_hs_from_raw(raw_cd)
+                                if hs is not None:
+                                    h, s = hs
+                                else:
+                                    h, s = 0, (1000 if use_v1000 else 255)
+                            v_scaled = int(Level * 10) if use_v1000 else Level * 2.55
+                            hvs = {'h': h, 's': s, 'v': v_scaled}
+                            SendCommandTuya(DeviceID, switch, True)
+                            if searchCode('work_mode', function):
+                                SendCommandTuya(DeviceID, 'work_mode', 'colour')
+                            SendCommandTuya(DeviceID, colour_code, hvs)
+                            UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                     elif (Command == 'Set Color' or Command == 'Set Level') and len(Color) != 0:
                         if Color['m'] == 2:
                             SendCommandTuya(DeviceID, switch, True)
@@ -2395,17 +2406,6 @@ class BasePlugin:
                                 UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                                 UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
                         elif Color['m'] == 3:
-                            # Determine target scale for colour_data 'v' (255 or 1000)
-                            bright_max = 0
-                            for it in function:
-                                if it.get('code') in ('bright_value', 'bright_value_1', 'bright_value_2'):
-                                    try:
-                                        vals = json.loads(it.get('values', '{}'))
-                                        bright_max = max(bright_max, int(vals.get('max', 0)))
-                                    except Exception:
-                                        pass
-
-                            use_v1000 = colour_data_v2 or bright_max >= 1000
                             if use_v1000:
                                 h, s, v = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
                                 v_scaled = int(Level * 10)
@@ -2451,32 +2451,8 @@ class BasePlugin:
                         else:
                             switch = None
 
-                        # Determine if colour_data v2 scaling is used
-                        colour_data_v2_local = False
-                        for item in function:
-                            if item.get('code') == 'colour_data_v2':
-                                colour_data_v2_local = True
-                                break
-                            if item.get('code') == 'colour_data':
-                                try:
-                                    values = json.loads(item.get('values','{}'))
-                                    if values.get('v', {}).get('max', 255) == 1000:
-                                        colour_data_v2_local = True
-                                        break
-                                except Exception:
-                                    pass
-
-                        # determine bright max
-                        bright_max = 0
-                        for it in function:
-                            if it.get('code') in ('bright_value', 'bright_value_1', 'bright_value_2'):
-                                try:
-                                    vals = json.loads(it.get('values', '{}'))
-                                    bright_max = max(bright_max, int(vals.get('max', 0)))
-                                except Exception:
-                                    pass
-
-                        use_v1000 = colour_data_v2_local or bright_max >= 1000
+                        # Bepaal of de kleurwaarde v2-schaling gebruikt (s/v 0..1000)
+                        use_v1000 = colour_data_layout_v2(DeviceID, function)
 
                         if Color.get('m') == 2:
                             if switch:
@@ -3633,6 +3609,93 @@ def _log_local_scan_results(localtuya, devs, label, elapsed=None, scan_error=Non
     if found_count == 0 and not_found_entries and not found_entries:
         Error(event="ip-scan", message=f"{label}: zero devices found on the local network at all. If this keeps happening for every scan, it usually points to a network-level problem rather than devices being offline: UDP ports 6666/6667/6668 blocked by a firewall on this host, Domoticz running in a Docker/VM network namespace that does not receive broadcast traffic, or this host being on a different subnet/VLAN than the Tuya devices.")
 
+def colour_data_layout_v2(dev_id, function):
+    """Bepaal of de kleurwaarde van dit device het v2-formaat gebruikt
+    (HHHH SSSS VVVV, s/v 0..1000) in plaats van het v1-formaat
+    (RR GG BB HHHH SS VV, s/v 0..255).
+
+    De DP-naam is hierbij niet betrouwbaar: de Smart Led Strip (issue #237)
+    rapporteert het v2-formaat op het DP `colour_data`. We kijken daarom ook
+    naar de daadwerkelijk gerapporteerde waarde:
+      - 6 bytes hex            -> v2
+      - 7 bytes hex            -> v1
+      - JSON met s/v > 255     -> v2
+    Als laatste vallen we terug op de schema-informatie (`colour_data_v2`,
+    of een bright_value met max >= 1000)."""
+    if function:
+        for item in function:
+            if item.get('code') == 'colour_data_v2':
+                return True
+            if item.get('code') == 'colour_data':
+                try:
+                    values = json.loads(item.get('values') or '{}')
+                except Exception:
+                    values = {}
+                v_info = values.get('v')
+                if isinstance(v_info, dict) and int(v_info.get('max', 255)) >= 1000:
+                    return True
+            if item.get('code') in ('bright_value', 'bright_value_v2', 'bright_value_1', 'bright_value_2'):
+                try:
+                    values = json.loads(item.get('values') or '{}')
+                    if int(values.get('max', 0)) >= 1000:
+                        return True
+                except Exception:
+                    pass
+
+    if dev_id is not None:
+        result_map = globals().get('result') or {}
+        for item in (result_map.get(dev_id) or []):
+            if item.get('code') not in ('colour_data', 'colour_data_v2'):
+                continue
+            raw = item.get('value')
+            if isinstance(raw, str):
+                if raw.startswith('{'):
+                    try:
+                        parsed = json.loads(raw)
+                        s = int(parsed.get('s', 0) or 0)
+                        v = int(parsed.get('v', 0) or 0)
+                        return s > 255 or v > 255
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        n = len(bytes.fromhex(raw))
+                    except ValueError:
+                        n = 0
+                    if n == 6:
+                        return True
+                    if n == 7:
+                        return False
+    return False
+
+def _colour_hs_from_raw(raw):
+    """Haal h en s uit een Tuya colour_data waarde (JSON of hex), zodat de
+    'v' aangepast kan worden zonder de gekozen kleur te verliezen.
+    Geeft (h, s) of None."""
+    if isinstance(raw, dict):
+        h = raw.get('h')
+        s = raw.get('s')
+        if h is None or s is None:
+            return None
+        return int(h), int(s)
+    if not isinstance(raw, str):
+        return None
+    if raw.startswith('{'):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return None
+        return _colour_hs_from_raw(parsed)
+    try:
+        data = bytes.fromhex(raw)
+    except ValueError:
+        return None
+    if len(data) == 6:
+        return int.from_bytes(data[0:2], 'big'), int.from_bytes(data[2:4], 'big')
+    if len(data) == 7:
+        return int.from_bytes(data[3:5], 'big'), data[5]
+    return None
+
 def colour_data_brightness_pct(raw_cd):
     """Haal de helderheid (v) uit een Tuya colour_data waarde en geef
     die terug als percentage 0..100. Ondersteunt alle drie de vormen:
@@ -4136,7 +4199,7 @@ def onHandleThread(startup, local, target_dev_id=None):
                             Log(event='create', message='Create device Light RGBW')
                             DomoticzEx.Unit(Name=dev['name'], DeviceID=dev_id, Unit=1, Type=241, Subtype=1, Switchtype=7, Used=1).Create()
                             main_subtype = 1
-                        elif (searchCode('switch_led', StatusProperties) or searchCode('led_switch', StatusProperties)) and searchCode('work_mode', StatusProperties) and (searchCode('colour_data', StatusProperties) or searchCode('colour_data_v2', StatusProperties)) and (not searchCode('temp_value', StatusProperties) or not searchCode('temp_value_v2', StatusProperties)) and (not searchCode('bright_value', StatusProperties) or not searchCode('bright_value_v2', StatusProperties)):
+                        elif (searchCode('switch_led', StatusProperties) or searchCode('led_switch', StatusProperties)) and searchCode('work_mode', StatusProperties) and (searchCode('colour_data', StatusProperties) or searchCode('colour_data_v2', StatusProperties)) and not (searchCode('temp_value', StatusProperties) or searchCode('temp_value_v2', StatusProperties)) and not (searchCode('bright_value', StatusProperties) or searchCode('bright_value_v2', StatusProperties)):
                             Log(event='create', message='Create device Light RGB (no brightness)')
                             DomoticzEx.Unit(Name=dev['name'], DeviceID=dev_id, Unit=1, Type=241, Subtype=2, Switchtype=7, Used=1).Create()
                             main_subtype = 2
@@ -5729,7 +5792,20 @@ def onHandleThread(startup, local, target_dev_id=None):
                                 for item in FunctionProperties:
                                     if item['code'] == 'dehumidify_set_enum':
                                         the_values = json.loads(item['values'])
-                                        options = {'ValueStep':the_values['step'], 'ValueMin':the_values['min'], 'ValueMax':the_values['max'], 'ValueUnit':'%'}
+                                        # Vibrix DryFlow20 Pro uses 'range' instead of 'step'
+                                        if 'step' in the_values:
+                                            step = the_values['step']
+                                        else:
+                                            # Calculate step from range values
+                                            range_vals = the_values.get('range', [])
+                                            if len(range_vals) >= 2:
+                                                try:
+                                                    step = int(range_vals[1]) - int(range_vals[0])
+                                                except ValueError:
+                                                    step = 5
+                                            else:
+                                                step = 5
+                                        options = {'ValueStep':step, 'ValueMin':int(range_vals[0]), 'ValueMax':int(range_vals[-1]), 'ValueUnit':'%'}
                                 DomoticzEx.Unit(Name=f"{dev['name']} (dehumidify)", DeviceID=dev_id, Unit=2, Type=242, Subtype=1, Options=options, Image=9, Used=1).Create()
                         if createDevice(dev_id, 3) and searchCode('fan_speed_enum', StatusProperties):
                             for item in StatusProperties:
@@ -7680,12 +7756,26 @@ def SendCommandTuya(ID, CommandName, Status):
                     h = int(actual_status.get('h', 0))
                     s = int(actual_status.get('s', 0))
                     v = int(actual_status.get('v', 0))
-                    if s > 255 or v > 255:
-                        # v2 scale (0..1000) on s and/or v
-                        r, g, b = hsv_to_rgb_v2(h, s, v)
+                    # Bepaal het formaat op basis van wat het device zelf
+                    # rapporteert, niet op de DP-naam: de Smart Led Strip
+                    # (issue #237) gebruikt het v2-formaat op `colour_data`.
+                    v2_layout = colour_data_layout_v2(ID, sendfunction)
+                    # Bepaal in welke schaal de aangeleverde s/v staan.
+                    source_v2 = s > 255 or v > 255
+                    if v2_layout:
+                        # v2: 6 bytes HHHH SSSS VVVV (0..1000).
+                        s16 = s if source_v2 else round(s * 1000 / 255)
+                        v16 = v if source_v2 else round(v * 1000 / 255)
+                        s16 = min(0xFFFF, max(0, int(s16)))
+                        v16 = min(0xFFFF, max(0, int(v16)))
+                        r, g, b = hsv_to_rgb_v2(h, s16, v16)
                     else:
-                        # v1 scale (0..255)
-                        r, g, b = hsv_to_rgb(h, s, v)
+                        # v1: 7 bytes RR GG BB HHHH SS VV (0..255).
+                        s8 = s if not source_v2 else round(s * 255 / 1000)
+                        v8 = v if not source_v2 else round(v * 255 / 1000)
+                        s8 = min(255, max(0, int(s8)))
+                        v8 = min(255, max(0, int(v8)))
+                        r, g, b = hsv_to_rgb(h, s8, v8)
 
                     if hasattr(d, 'set_colour'):
                         # Tuya's own helper builds the packed format (only on BulbDevice)
@@ -7695,19 +7785,10 @@ def SendCommandTuya(ID, CommandName, Status):
                             d.set_colour(r, g, b)
                     else:
                         h16 = min(0xFFFF, max(0, int(h)))
-                        if actual_function_name == 'colour_data':
-                            # v1: 7 bytes RR GG BB HHHH SS VV -- exactly what the device
-                            # itself reports on DP 5 (e.g. '116b070072ee6b').
-                            s8 = s if s <= 255 else round(s * 255 / 1000)
-                            v8 = v if v <= 255 else round(v * 255 / 1000)
-                            s8 = min(255, max(0, int(s8)))
-                            v8 = min(255, max(0, int(v8)))
-                            hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
-                        else:
-                            # v2: 6 bytes HHHH SSSS VVVV (e.g. '000003e8000a').
-                            s16 = min(0xFFFF, max(0, int(s)))
-                            v16 = min(0xFFFF, max(0, int(v)))
+                        if v2_layout:
                             hex_colour = f"{h16:04x}{s16:04x}{v16:04x}"
+                        else:
+                            hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
                         if device_version == 3.1:
                             d.set_status(hex_colour, int(dp_id), nowait=True)
                         else:
@@ -7946,6 +8027,16 @@ def decode_colour_data(raw):
             h = int.from_bytes(data[3:5], 'big')
             s = data[5]
             v = data[6]
+            return _hsv_to_domoticz(h, s, v)
+        if len(data) == 6:
+            # v2: HHHH SSSS VVVV (big-endian)
+            # Sommige devices rapporteren dit formaat op het DP `colour_data`
+            # (dus niet `colour_data_v2`), bijvoorbeeld de Smart Led Strip
+            # (product_id htv ilqbp8xfctgke, issue #237). Daarom op byte-lengte
+            # decoderen, niet op de DP-naam.
+            h = int.from_bytes(data[0:2], 'big')
+            s = int.from_bytes(data[2:4], 'big')
+            v = int.from_bytes(data[4:6], 'big')
             return _hsv_to_domoticz(h, s, v)
         if len(data) == 3:
             # legacy colour_data: R, G, B
