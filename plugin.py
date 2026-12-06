@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.8" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.8A" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.8</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.8A</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -3236,10 +3236,10 @@ class BasePlugin:
                         UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
                     elif Command == 'Set Level' and Unit == 2:
                         if searchCode('dehumidify_set_value', function):
-                            tdev = 'dehumidify_set_value'
+                            SendCommandTuya(DeviceID, 'dehumidify_set_value', Level)
                         elif searchCode('dehumidify_set_enum', function):
-                            tdev = 'dehumidify_set_enum'
-                        SendCommandTuya(DeviceID, tdev, Level)
+                            # Enum DP expects the selected value as string (e.g. "50"), not a numeric level.
+                            SendCommandTuya(DeviceID, 'dehumidify_set_enum', str(int(Level)))
                         UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                     elif Command == 'Set Level' and Unit == 3:
                         mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
@@ -3731,7 +3731,7 @@ def colour_data_brightness_pct(raw_cd):
         return round(100 * int.from_bytes(data[4:6], 'big') / 1000)
     return None
 
-def onHandleThread(startup, local, target_dev_id=None):
+def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
     global tuya, devs, properties, dps_map, result, product_id, TuyaError
     global last_update, last_ip_scan, localtuya, testdata
     global cloud_status_cache, cloud_status_time
@@ -4144,22 +4144,39 @@ def onHandleThread(startup, local, target_dev_id=None):
                         ResultValue, online = CloudFallback(dev_id, dev['name'], now)
 
                 elif ((not local and not startup) or (not fulllocal)):
-                    last_update = time.time()
+                    # Do not move the global poll clock for a targeted single-device read
+                    # (Pulsar/refresh); only a regular full poll defines the poll schedule.
+                    if not target_dev_id:
+                        last_update = time.time()
                     if LocalCovered(dev_id, dev['name']) == []:
                         # The open local connection already has everything this device's units read
                         ResultValue = result.get(dev_id) or []
                         online = True
                     else:
-                        Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - cloud_status_time.get(dev_id, 0)}")
-                        try:
-                            cloud = tuya.getstatus(dev_id)
-                            ResultValue = cloud.get('result') or []
+                        last_cloud = cloud_status_time.get(dev_id, 0)
+                        # Targeted cloud reads (Pulsar/refresh) are rate-limited per device.
+                        # This prevents "chatty" sensors (e.g. heaters reporting temperature
+                        # often) from consuming cloud credits with one API call per push.
+                        # Manual RefreshDevice() uses force_cloud=True to bypass this.
+                        if (not force_cloud) and target_dev_id and (now - last_cloud < synctime):
+                            held = result.get(dev_id)
+                            if not isinstance(held, list):
+                                held = []
+                            Debug(device=dev_id, name=dev_name, event="cloud poll",
+                                  message=f"skipped: {int(now - last_cloud)}s since last cloud read, interval is {synctime}s (holding last value)")
+                            ResultValue = held
                             online = True
-                            cloud_status_time[dev_id] = now
-                            _cloud_orphan_candidates.pop(dev_id, None)
-                        except Exception as e:
-                            online = False
-                            _note_cloud_error(dev_id, dev['name'], e)
+                        else:
+                            Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - last_cloud}")
+                            try:
+                                cloud = tuya.getstatus(dev_id)
+                                ResultValue = cloud.get('result') or []
+                                online = True
+                                cloud_status_time[dev_id] = now
+                                _cloud_orphan_candidates.pop(dev_id, None)
+                            except Exception as e:
+                                online = False
+                                _note_cloud_error(dev_id, dev['name'], e)
                 else:
                     Debug(event='debug', message=f"Skipping status fetch for device {dev['name']} id {dev['id']} in full local mode")
                     online = False
@@ -4615,8 +4632,6 @@ def onHandleThread(startup, local, target_dev_id=None):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Temperature + Humidity)", DeviceID=dev_id, Unit=16, Type=82, Subtype=5, Used=1).Create()
                         if createDevice(dev_id, 17) and searchCode('anti_bother', FunctionProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Anti bother)", DeviceID=dev_id, Unit=17, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        if createDevice(dev_id, 18) and searchCode('fault', StatusProperties):
-                            DomoticzEx.Unit(Name=f"{dev['name']} (Fault)", DeviceID=dev_id, Unit=18, Type=243, Subtype=19, Image=13, Used=1).Create()
                         if createDevice(dev_id, 18) and searchCode('fault', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Fault)", DeviceID=dev_id, Unit=18, Type=243, Subtype=19, Image=13, Used=1).Create()
                         if createDevice(dev_id, 19) and searchCode('light', FunctionProperties):
@@ -5792,12 +5807,11 @@ def onHandleThread(startup, local, target_dev_id=None):
                                 for item in FunctionProperties:
                                     if item['code'] == 'dehumidify_set_enum':
                                         the_values = json.loads(item['values'])
-                                        # Vibrix DryFlow20 Pro uses 'range' instead of 'step'
+                                        range_vals = the_values.get('range', [])
+                                        # Vibrix DryFlow20 Pro uses 'range' instead of 'step/min/max'
                                         if 'step' in the_values:
                                             step = the_values['step']
                                         else:
-                                            # Calculate step from range values
-                                            range_vals = the_values.get('range', [])
                                             if len(range_vals) >= 2:
                                                 try:
                                                     step = int(range_vals[1]) - int(range_vals[0])
@@ -5805,7 +5819,15 @@ def onHandleThread(startup, local, target_dev_id=None):
                                                     step = 5
                                             else:
                                                 step = 5
-                                        options = {'ValueStep':step, 'ValueMin':int(range_vals[0]), 'ValueMax':int(range_vals[-1]), 'ValueUnit':'%'}
+                                        if 'min' in the_values and 'max' in the_values:
+                                            vmin = the_values['min']
+                                            vmax = the_values['max']
+                                        elif range_vals:
+                                            vmin = range_vals[0]
+                                            vmax = range_vals[-1]
+                                        else:
+                                            vmin, vmax = 0, 100
+                                        options = {'ValueStep': step, 'ValueMin': int(vmin), 'ValueMax': int(vmax), 'ValueUnit': '%'}
                                 DomoticzEx.Unit(Name=f"{dev['name']} (dehumidify)", DeviceID=dev_id, Unit=2, Type=242, Subtype=1, Options=options, Image=9, Used=1).Create()
                         if createDevice(dev_id, 3) and searchCode('fan_speed_enum', StatusProperties):
                             for item in StatusProperties:
@@ -7720,7 +7742,10 @@ def SendCommandTuya(ID, CommandName, Status):
             try:
                 dp_id = dps_map[ID]['by_code'].get(actual_function_name)
                 if dp_id is None:
-                    raise Exception(f"No dp_id for code {actual_function_name}")
+                    raise Exception(
+                        f"No dp_id for code '{actual_function_name}'. "
+                        f"Check Tuya IoT Platform DP instructions/mapping for this device (device may be detected incorrectly)."
+                    )
 
                 device_key = getConfigItem(ID, 'key')
                 device_version = float(localtuya[ID].get('version', '3.3'))
@@ -8644,7 +8669,7 @@ def RefreshDevice(DeviceID):
     try:
         # target_dev_id limits the device loop to this device; devs must stay the full list, because the
         # orphan scan at the end of onHandleThread marks every Domoticz device missing from devs as Used=0
-        onHandleThread(False, False, target_dev_id=DeviceID)
+        onHandleThread(False, False, target_dev_id=DeviceID, force_cloud=True)
     finally:
         last_update = polled
         _handle_lock.release()

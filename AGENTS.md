@@ -865,6 +865,14 @@ When in doubt, add `question` and ask for a log.
 ### Device Creation
 - Uses `createDevice(dev_id, unit)` to check if device exists
 - Pattern: `if createDevice(dev_id, unit) and searchCode('code', Properties):`
+
+**RULE (compatibility, never break): Never renumber or repurpose existing Domoticz unit IDs.**
+- Once a unit number is used for a device type, it is permanent. Existing users have scripts, scenes, dzVents, history and dashboards bound to that unit number.
+- If a mapping was wrong, fix the mapping logic (DP code / value handling) but keep the same unit number. Do **not** "shift" units to make them sequential.
+- New units must get a new, unused unit number (or an explicitly reserved gap) and must be gated on `searchCode(...)` so devices without the DP do not get phantom units.
+- Before changing any `dev_type` create/status/command block, verify the unit numbers still match the previous release. When in doubt, add a new unit instead of moving an existing one.
+- This applies to all device types (dehumidifier, heater, light, camera, etc.), not only the camera/doorbell overlap.
+
 - Unit numbering: maintain compatibility for existing devices
 - New optional units (e.g. Thermor 30-34) must be gated on `searchCode`
   in `FunctionProperties` so a device without the DP does not gain a
