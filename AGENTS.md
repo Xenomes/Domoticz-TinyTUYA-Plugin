@@ -1739,6 +1739,35 @@ treating it as motion would pulse the sensor on every poll.
 - Verify the log: the `event="device removed"` line must appear **once**
   at startup, not on every heartbeat.
 
+### Leftover "(NOT SUPPORTED)" Text unit blocks the real switch
+- **Symptom:** Setup → Devices shows Unit 1 of a switch/plug as
+  `General / Text` named `<name> (NOT SUPPORTED)` with value `True`.
+  The tile cannot be switched, while the power units (W/V/kWh/mA) work.
+- **Cause:** an older plugin version created a Type 243 / SubType 19
+  Text placeholder (`(NOT SUPPORTED)` or `(Unknown Device)`) for a
+  device it could not classify yet. Once the device is recognised,
+  `createDevice(dev_id, 1)` keeps returning False because Unit 1 already
+  exists, so the real 244/73 switch is never created.
+  `update_bool_device('switch_1', 1)` then writes `True`/`False` into
+  the text sensor, which is why the row shows `True`.
+- **Fix:** `repairTextPlaceholder(ID, Unit, Name, Type, SubType,
+  SwitchType, Image)` converts the placeholder **in place** when it is
+  still a Text unit whose name ends in `(NOT SUPPORTED)` or
+  `(Unknown Device)`. The unit number and IDX are kept, so scripts,
+  scenes and history keep working — no unit is deleted or renumbered.
+  It is called from the `switch`/`switch/sensor` creation block for
+  Unit 1 (single-gang only) before the `createDevice()` check.
+- **Persistence:** `Unit.Update()` always writes a changed `Type`,
+  `SubType` and `SwitchType` to the database; `Name`, `Used` and `Image`
+  need `UpdateProperties=True`. The helper uses both.
+- **Do not** solve this by calling `deleteDevice()` and recreating the
+  unit: deleting loses the IDX/history and breaks user references.
+- **Verify:** after a restart the log shows
+  `[device=<id> unit=1 event=repair] converted stale text placeholder
+  '<old>' into Type 244/73 (Switchtype 0)` once, and Unit 1 is a normal
+  switch again. The poll right after the repair writes the real
+  on/off state, replacing the `True` text value.
+
 ## Branch Information
 
 ### Main Branches
@@ -1754,7 +1783,28 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.3.9)
+### Current (Version 3.3.10)
+
+**Leftover `(NOT SUPPORTED)` Text unit on switch devices**
+
+A `cz` Smart Plug (`bfaf6f8c0f0d5169b7fok7`, "Smart Plug") showed Unit 1
+as `General / Text`, named `Smart Plug (NOT SUPPORTED)`, value `True`,
+while `(W)`, `(V)`, `(kWh)` and `(mA)` worked. An older plugin version
+had created a Text placeholder on Unit 1; `createDevice()` then refused
+to create the real switch, and the poll wrote the on/off boolean into
+the text sensor.
+
+`repairTextPlaceholder()` now converts such a placeholder in place to
+the real unit (244/73 switch), keeping the same unit number and IDX.
+It only touches rows that are still Type 243 / SubType 19 Text with a
+name ending in `(NOT SUPPORTED)` or `(Unknown Device)`, and is only
+called for Unit 1 of a single-gang `switch` / `switch/sensor` device.
+
+Also fixed: the multi-gang status loop used `range(2, 9)` while the
+creation loop uses `range(3, 10)`, so `switch_9` was created but never
+updated. The status loop is now `range(2, 10)`.
+
+### Previous released (Version 3.3.9)
 
 **Smart Led Strip colour/brightness (issue #237)**
 

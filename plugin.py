@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.9" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.10" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.9</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.10</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -4399,6 +4399,12 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             #     deleteDevice(dev_id,2)
 
                     if dev_type in ('switch', 'switch/sensor'):
+                        # A leftover Text placeholder on Unit 1 (created by an
+                        # older plugin version for a device it did not know
+                        # yet) blocks createDevice(dev_id, 1) forever, so the
+                        # real switch is never created. Convert it in place.
+                        if not searchCode('switch_2', FunctionProperties) and (searchCode('switch_1', FunctionProperties) or searchCode('switch', FunctionProperties) or searchCode('switch_on', FunctionProperties)):
+                            repairTextPlaceholder(dev_id, 1, dev['name'])
                         if  createDevice(dev_id, 1) and (searchCode('switch_1', FunctionProperties) or searchCode('switch', FunctionProperties) or searchCode('switch_on', FunctionProperties)) and not searchCode('switch_2', FunctionProperties):
                             Log(event='create', message='Create device Switch')
                             DomoticzEx.Unit(Name=dev['name'], DeviceID=dev_id, Unit=1, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
@@ -6623,7 +6629,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                         if str(Devices[dev_id].Units[2].Color) != color_str:
                                             UpdateDomoticz(dev_id, 2, color_str, 1, 0)
 
-                            for switch_number in range(2, 9):
+                            for switch_number in range(2, 10):
                                 update_bool_device(f"switch_{switch_number}", switch_number)
                             if update_value_device('cur_current', 15, 'mA'):
                                 pass
@@ -8741,6 +8747,46 @@ def createDevice(ID, Unit):
     else:
         value = True
     return value
+
+def repairTextPlaceholder(ID, Unit, Name=None, Type=244, SubType=73, SwitchType=0, Image=9):
+    """Turn a leftover Text placeholder unit into the real unit, in place.
+
+    Older plugin versions created a Type 243 / SubType 19 Text unit named
+    "<name> (NOT SUPPORTED)" or "<name> (Unknown Device)" for a device they
+    could not classify yet. Once the device is recognised, createDevice()
+    sees that the unit already exists and the real unit (e.g. a switch) is
+    never created: the plugin then writes the on/off state into the text
+    sensor, which is why the tile shows "True" instead of being a switch.
+
+    The unit is converted rather than deleted, so the unit number and IDX
+    stay the same and existing scripts/history keep working. Only rows that
+    are still a Text placeholder are touched; anything else is left alone.
+    """
+    try:
+        if ID not in Devices or Unit not in Devices[ID].Units:
+            return False
+        unit = Devices[ID].Units[Unit]
+        if int(getattr(unit, 'Type', 0)) != 243 or int(getattr(unit, 'SubType', 0)) != 19:
+            return False
+        old_name = str(getattr(unit, 'Name', ''))
+        if not (old_name.endswith('(NOT SUPPORTED)') or old_name.endswith('(Unknown Device)')):
+            return False
+        unit.Name = Name or old_name
+        unit.Type = Type
+        unit.SubType = SubType
+        unit.SwitchType = SwitchType
+        unit.Image = Image
+        unit.Used = 1
+        # UpdateProperties=True persists Name/Used/Image; Type, SubType and
+        # SwitchType are always persisted by Unit.Update() when changed.
+        unit.Update(Log=False, UpdateProperties=True)
+        Log(device=ID, unit=Unit, event='repair',
+            message=f"converted stale text placeholder '{old_name}' into Type {Type}/{SubType} (Switchtype {SwitchType})")
+        return True
+    except Exception as e:
+        Error(device=ID, unit=Unit, event='repair',
+              message=f"could not convert stale text placeholder: {e}")
+        return False
 
 def deleteDevice(ID, Unit):
     if ID in Devices:

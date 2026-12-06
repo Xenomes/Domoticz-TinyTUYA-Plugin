@@ -176,3 +176,4 @@
 | 3.3.7 | Support dehumidifiers that report `range` instead of `step` (Vibrix DryFlow20 Pro) |
 | 3.3.8 | Fix Smart Led Strip colour/brightness (#237): decode the v2 6-byte colour frame on `colour_data`, choose the write layout from the device's reported value, and use `colour_data`'s `v` for brightness when there is no `bright_value` DP |
 | 3.3.9 | Smart Led Strip (#237): send colour, mode and switch as one `control_data` DP instruction (the DP Tuya's app uses for stepless colour/brightness), decode `colour_data` in white mode on devices without a white DP, and widen the bundled cloud fallback to the packed hex value |
+| 3.3.10 | Repair leftover `(NOT SUPPORTED)`/`(Unknown Device)` Text placeholders on Unit 1 of switch devices in place (keeps unit number/IDX), and update `switch_9` in the multi-gang status loop |
