@@ -97,6 +97,12 @@ The version number lives in the XML header:
 Both places must match. `Parameters['Version']` is populated by
 Domoticz from the header, so nothing else needs to change.
 
+**Never use a two-digit patch number.** The next version after 3.3.9 is
+**3.4.0**, not 3.3.10. When the patch number would reach double digits,
+bump the minor version instead (3.3.x → 3.4.0). Same rule for the next
+ones: 3.4.x → 3.5.0, and so on. The project owner has explicitly asked
+for this numbering; do not "continue counting" into 3.3.10.
+
 ## Cloud usage counters
 
 Purpose: make visible how much of the monthly Tuya budget (API calls +
@@ -1783,7 +1789,7 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.3.10)
+### Current (Version 3.4.0)
 
 **Leftover `(NOT SUPPORTED)` Text unit on switch devices**
 
