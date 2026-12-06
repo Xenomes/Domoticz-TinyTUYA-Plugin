@@ -1804,6 +1804,24 @@ Also fixed: the multi-gang status loop used `range(2, 9)` while the
 creation loop uses `range(3, 10)`, so `switch_9` was created but never
 updated. The status loop is now `range(2, 10)`.
 
+**Device kWh counter on an inactive Unit 23**
+
+Switch/plug devices that report `add_ele` (the device's own lifetime
+energy counter, scale 3 → kWh) now get an extra Unit 23, "(kWh total)",
+Type 243 / SubType 29. It is created with `Used=0` on purpose: the
+existing Unit 14 is integrated from `cur_power` and users already have
+history, scripts and graphs on it. Unit 23 mirrors the counter the Tuya
+app shows, so both can be compared after enabling the unit manually in
+Setup → Devices. The value is written as `f"0;{add_ele}"` with
+`nValue=0`, because the unit reports only the total, not the current
+power. Domoticz keeps updating inactive units (the `Used` flag only
+gates notifications), so the counter stays current while hidden.
+
+`add_ele` is a normal DP: it arrives in the same status payload as the
+other DPs, so its value comes from the LAN status reply when a local
+listener is connected and from the cloud `getstatus` otherwise. Pulsar
+pushes can carry it too. There is no separate cloud/local source.
+
 ### Previous released (Version 3.3.9)
 
 **Smart Led Strip colour/brightness (issue #237)**

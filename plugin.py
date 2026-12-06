@@ -4444,6 +4444,14 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             DomoticzEx.Unit(Name=f"{dev['name']} Reverse B(kWh)", DeviceID=dev_id, Unit=21, Type=243, Subtype=29, Used=1).Create()
                         if createDevice(dev_id, 22) and (searchCode('power_b', StatusProperties)):
                             DomoticzEx.Unit(Name=f"{dev['name']} Forward B(kWh)", DeviceID=dev_id, Unit=22, Type=243, Subtype=29, Used=1).Create()
+                        if createDevice(dev_id, 23) and searchCode('add_ele', StatusProperties):
+                            # Real lifetime energy counter reported by the device
+                            # itself (add_ele). Created inactive on purpose: Unit 14
+                            # integrates cur_power over time and existing users have
+                            # history/scripts on it. Enable it in Setup -> Devices
+                            # when you want to compare both counters.
+                            Log(event='create', message='Create device kWh total')
+                            DomoticzEx.Unit(Name=f"{dev['name']} (kWh total)", DeviceID=dev_id, Unit=23, Type=243, Subtype=29, Used=0).Create()
                         if (searchCode('switch_led', FunctionProperties) and searchCode('work_mode', FunctionProperties) and searchCode('colour_data', FunctionProperties) and createDevice(dev_id, 2)):
                             Log(event='create', message='Create device Socket RGB LED')
                             DomoticzEx.Unit(Name=f"{dev['name']} (LED)", DeviceID=dev_id, Unit=2, Type=241, Subtype=1, Switchtype=7, Used=1).Create()
@@ -6638,6 +6646,13 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             update_value_device('cur_power', 12)
                             update_value_device('cur_voltage', 13)
                             update_power_device('cur_power', 14)
+                            # Lifetime counter from the device itself, next to the
+                            # integrated Unit 14. nValue stays 0 because this unit
+                            # only reports the total, not the current power.
+                            if searchCode('add_ele', StatusProperties) and checkDevice(dev_id, 23):
+                                add_ele = StatusDeviceTuya('add_ele')
+                                if add_ele is not None:
+                                    UpdateDomoticz(dev_id, 23, f"0;{add_ele}", 0, 0)
                             if searchCode('phase_a', StatusProperties):
                                 base64_string = StatusDeviceTuya('phase_a')
                                 # Decode base64 string
