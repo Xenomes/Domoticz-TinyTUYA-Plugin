@@ -1228,24 +1228,27 @@ Domoticz and Tuya use opposite scales:
 The device firmware expects a packed hex string on DP 5. Sending the
 raw `{'h':..,'s':..,'v':..}` dict makes TinyTuya's `set_status()`
 return `None`, which triggers the 3-second socket timeout and a cloud
-fallback. See `SendCommandTuya()` in `_do_send()`:
+fallback. Both send paths share `_pack_colour_value()`, which returns
+`(hex_value, v2_layout, r, g, b)`. See `SendCommandTuya()`:
 
 ```python
-if actual_function_name in ('colour_data', 'colour_data_v2') and isinstance(actual_status, dict) and 'h' in actual_status:
-    h, s, v = int(actual_status['h']), int(actual_status['s']), int(actual_status['v'])
-    v2_layout = colour_data_layout_v2(ID, sendfunction)   # detect from reported value
-    source_v2 = s > 255 or v > 255
-    if v2_layout:
-        # v2: 6 bytes HHHH SSSS VVVV
-        hex_colour = f"{h16:04x}{s16:04x}{v16:04x}"
-    else:
-        # v1: 7 bytes RR GG BB HHHH SS VV
-        hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
-    if hasattr(d, 'set_colour'):
-        d.set_colour(r, g, b)               # Tuya's helper builds the format
-    else:
-        d.set_status(hex_colour, int(dp_id))
+hex_colour, v2_layout, r, g, b = _pack_colour_value(
+    ID, sendfunction,
+    actual_status.get('h', 0),
+    actual_status.get('s', 0),
+    actual_status.get('v', 0))
+
+if hasattr(d, 'set_colour'):
+    d.set_colour(r, g, b)               # Tuya's helper builds the format
+else:
+    d.set_status(hex_colour, int(dp_id))
 ```
+
+`preview_status`/`cloud_status` hold the packed hex so the cloud
+fallback sends the same value the device would have received, never the
+dict. Inside the background `_do_send()` closure use `cloud_status`;
+assigning to `actual_status` there makes it a local name and raises
+`UnboundLocalError` on first read.
 
 The `hasattr(d, 'set_colour')` fallback matters: `tinytuya.Device` does
 not have `set_colour`, only `BulbDevice` does. The plugin instantiates
@@ -1272,6 +1275,53 @@ Devices with `colour_data` but **no** `bright_value`/`temp_value`
 is the `v` component of `colour_data`. A `Set Level` therefore has to
 keep the current `h`/`s` and only change `v` (see `_colour_hs_from_raw()`
 and the `Set Level` fallback in `onCommand`).
+
+### `control_data` (DP 28) for strips without a brightness DP
+
+Tuya's "Generic Light Bulb Template" has a second colour DP: DP 28
+`control_data`, described as *"used to receive commands from the cloud
+when users control the light on the mobile app"*. Its value is a
+21-character hex string:
+
+    {change_mode:1}{H:04x}{S:04x}{V:04x}{B:04x}{T:04x}
+
+`change_mode` 0 = direct / 1 = gradient, H = 0..360, S/V = 0..1000,
+B = white brightness 0..1000, T = colour temperature 0..1000.
+
+Build it with `control_data_payload(h, s, v, bright, temperature,
+change_mode)`; do not hand-format it at the call site.
+
+`uses_control_data(function)` returns True only for devices that:
+
+- report `control_data` **and** `colour_data`, and
+- have **no** `bright_value`/`bright_value_v2`.
+
+For those devices `send_light_state()` sends switch, `work_mode`,
+`colour_data` and `control_data` as **one** `set_multiple_values()`
+frame (`SendCommandsTuya()`). Two reasons:
+
+1. The firmware only applies a colour change when the mode and colour
+   arrive in the same DP instruction. Separate frames leave it in
+   `work_mode = 'white'` and the colour is ignored, even though the
+   status still shows the previous `colour_data`.
+2. Four separate `SendCommandTuya()` calls would open four concurrent
+   TCP connections to the same device. `SendCommandsTuya()` opens one.
+
+The same helper builds the cloud fallback: a single `commands` array
+with all four DPs, where `colour_data` is the **packed hex string**
+(never the `{'h','s','v'}` dict). `SendCommandTuya()` uses the same
+`_resolve_command()` and `_pack_colour_value()` helpers so a single
+and a bundled command can never disagree.
+
+On read, a device like this can report `work_mode = 'white'` while a
+colour is active. The poll loop therefore treats a device with
+`colour_data` but **no** `temp_value`/`temp_value_v2` as RGB-only
+(`rgb_only`) and decodes `colour_data` in both modes. Without that,
+the tile would show brightness but never the colour.
+
+Do **not** add `control_data` to devices that have their own
+`bright_value`/`temp_value`; those follow the normal DP path and an
+extra frame can override the brightness the user picked.
 
 ### `colour_code` selection
 
@@ -1704,7 +1754,50 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.3.1)
+### Current (Version 3.3.9)
+
+**Smart Led Strip colour/brightness (issue #237)**
+
+The `dd`-category Smart Led Strip (`product_id = htvilqbp8xfctgke`, "Led
+Cristal Terraza") switched on/off but ignored colour and brightness. Its
+DPS list has no `bright_value`/`temp_value`, and its `colour_data` value
+is the **v2 6-byte frame** (`00e003d203e8`) even though the DP is called
+`colour_data`. Two separate problems were fixed:
+
+1. **Read side.** The poll loop only decoded `colour_data` when
+   `work_mode == 'colour'`, but this firmware reports `white` while a
+   colour is active. A device with `colour_data` and no
+   `temp_value`/`temp_value_v2` is now treated as RGB-only (`rgb_only`)
+   and its colour is decoded in both modes. Brightness comes from the
+   `v` field of `colour_data` when there is no `bright_value` DP.
+2. **Write side.** `colour_data` writes alone did not change the strip.
+   Tuya's app controls these lights with DP 28 `control_data`, a
+   write-only 21-character hex string:
+
+       {change_mode:1}{H:04x}{S:04x}{V:04x}{B:04x}{T:04x}
+
+   with `change_mode` 0 = direct / 1 = gradient, H = 0..360 and
+   S/V/B/T = 0..1000. New helpers `control_data_payload()`,
+   `uses_control_data()` and `send_light_state()` build it and send
+   switch, `work_mode`, `colour_data` and `control_data` as **one**
+   `set_multiple_values()` frame via `SendCommandsTuya()`. One frame
+   means one TCP connection instead of four, and the firmware applies
+   the colour because mode and colour arrive together.
+
+`SendCommandTuya()` was split into `_resolve_command()` (shared scaling)
+and `_pack_colour_value()` (v1/v2 packing from the reported value), so
+single and bundled commands can never disagree. The **cloud** fallback
+now sends the packed hex string instead of the `{'h','s','v'}` dict,
+which Tuya rejects. A latent `UnboundLocalError` on `actual_status` in
+the colour branch was fixed by using a separate `cloud_status` /
+`preview_status` variable inside the background send closure.
+
+`uses_control_data()` is deliberately narrow: it requires
+`control_data` **and** `colour_data`, and **no** `bright_value`. Lamps
+with a real brightness DP keep their existing path, because an extra
+`control_data` frame would override the brightness the user picked.
+
+### Previous released (Version 3.3.1)
 
 **Wall Mounted Heater extras (issue #232)**
 

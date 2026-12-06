@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.8A" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.3.9" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.8A</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.3.9</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2344,8 +2344,9 @@ class BasePlugin:
 
                     # Check of de kleurwaarde v2-schaling gebruikt (s/v 0..1000).
                     # Niet alleen op de DP-naam vertrouwen: de Smart Led Strip
-                    # rapporteert v2 op `colour_data` (issue #237).
-                    use_v1000 = colour_data_layout_v2(DeviceID, function)
+                    # rapporteert v2 op `colour_data` (issue #237). Devices met
+                    # een `control_data` DP gebruiken altijd de 0..1000 schaal.
+                    use_v1000 = colour_data_layout_v2(DeviceID, function) or uses_control_data(function)
 
                     if Command == 'Off':
                         SendCommandTuya(DeviceID, switch, False)
@@ -2366,45 +2367,66 @@ class BasePlugin:
                             # Geen aparte helderheids-DP: bij een RGB-strip is de
                             # helderheid de 'v' van colour_data (issue #237). Behoud
                             # de gekozen kleur en pas alleen de helderheid aan.
-                            colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
-                            h = s = None
-                            if len(Color) != 0 and Color.get('m') == 3:
-                                if use_v1000:
-                                    h, s, _ = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
-                                else:
-                                    h, s, _ = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
-                            if h is None:
-                                raw_cd = None
-                                for it in (result.get(DeviceID) or []):
-                                    if it.get('code') in ('colour_data', 'colour_data_v2'):
-                                        raw_cd = it.get('value')
-                                        break
-                                hs = _colour_hs_from_raw(raw_cd)
-                                if hs is not None:
-                                    h, s = hs
-                                else:
-                                    h, s = 0, (1000 if use_v1000 else 255)
-                            v_scaled = int(Level * 10) if use_v1000 else Level * 2.55
-                            hvs = {'h': h, 's': s, 'v': v_scaled}
-                            SendCommandTuya(DeviceID, switch, True)
-                            if searchCode('work_mode', function):
-                                SendCommandTuya(DeviceID, 'work_mode', 'colour')
-                            SendCommandTuya(DeviceID, colour_code, hvs)
+                            v_scaled = int(Level * 10) if use_v1000 else round(Level * 2.55)
+                            if uses_control_data(function) and len(Color) != 0 and Color.get('m') == 2:
+                                # Wit-tab van de color switch: witstand bewaren en
+                                # alleen de helderheid aanpassen (issue #237).
+                                t_dom = max(0, min(255, int(Color.get('t', 0) or 0)))
+                                t_tuya = round((255 - t_dom) * 1000 / 255)
+                                send_light_state(DeviceID, function, switch, 'white',
+                                                 h=0, s=0, v=v_scaled,
+                                                 bright=v_scaled, temperature=t_tuya)
+                            else:
+                                h = s = None
+                                if len(Color) != 0 and Color.get('m') == 3:
+                                    if use_v1000:
+                                        h, s, _ = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
+                                    else:
+                                        h, s, _ = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
+                                if h is None:
+                                    raw_cd = None
+                                    for it in (result.get(DeviceID) or []):
+                                        if it.get('code') in ('colour_data', 'colour_data_v2'):
+                                            raw_cd = it.get('value')
+                                            break
+                                    hs = _colour_hs_from_raw(raw_cd)
+                                    if hs is not None:
+                                        h, s = hs
+                                    else:
+                                        h, s = 0, (1000 if use_v1000 else 255)
+                                # Als er geen verzadiging is (wit/grijs) ook de
+                                # witte helderheid (B) van control_data zetten.
+                                bright = v_scaled if s == 0 else 0
+                                send_light_state(DeviceID, function, switch, 'colour',
+                                                 h=h, s=s, v=v_scaled, bright=bright)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                     elif (Command == 'Set Color' or Command == 'Set Level') and len(Color) != 0:
                         if Color['m'] == 2:
-                            SendCommandTuya(DeviceID, switch, True)
-                            SendCommandTuya(DeviceID, 'work_mode', 'white')
-                            if searchCode('bright_value_v2', function):
-                                SendCommandTuya(DeviceID, 'bright_value_v2', Level)
-                                SendCommandTuya(DeviceID, 'temp_value_v2', int(Color['t']))
+                            if uses_control_data(function):
+                                # RGB-strip zonder eigen wit/helderheids-DP
+                                # (issue #237): stuur de witte stand via
+                                # colour_data (s=0) en control_data (B/T).
+                                v_white = int(max(0, min(100, int(Level))) * 10)
+                                t_dom = max(0, min(255, int(Color.get('t', 0) or 0)))
+                                t_tuya = round((255 - t_dom) * 1000 / 255)
+                                send_light_state(DeviceID, function, switch, 'white',
+                                                 h=0, s=0, v=v_white,
+                                                 bright=v_white, temperature=t_tuya)
                                 UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                                 UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
-                            elif searchCode('bright_value', function):
-                                SendCommandTuya(DeviceID, 'bright_value', Level)
-                                SendCommandTuya(DeviceID, 'temp_value', int(Color['t']))
-                                UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                                UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
+                            else:
+                                SendCommandTuya(DeviceID, switch, True)
+                                SendCommandTuya(DeviceID, 'work_mode', 'white')
+                                if searchCode('bright_value_v2', function):
+                                    SendCommandTuya(DeviceID, 'bright_value_v2', Level)
+                                    SendCommandTuya(DeviceID, 'temp_value_v2', int(Color['t']))
+                                    UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                                    UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
+                                elif searchCode('bright_value', function):
+                                    SendCommandTuya(DeviceID, 'bright_value', Level)
+                                    SendCommandTuya(DeviceID, 'temp_value', int(Color['t']))
+                                    UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
+                                    UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
                         elif Color['m'] == 3:
                             if use_v1000:
                                 h, s, v = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
@@ -2413,11 +2435,8 @@ class BasePlugin:
                                 h, s, v = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
                                 v_scaled = Level * 2.55
 
-                            hvs = {'h': h, 's': s, 'v': v_scaled}
-                            colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
-                            SendCommandTuya(DeviceID, switch, True)
-                            SendCommandTuya(DeviceID, 'work_mode', 'colour')
-                            SendCommandTuya(DeviceID, colour_code, hvs)
+                            send_light_state(DeviceID, function, switch, 'colour',
+                                             h=h, s=s, v=v_scaled)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                             UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
 
@@ -3730,6 +3749,86 @@ def colour_data_brightness_pct(raw_cd):
         # v2: HHHH SSSS VVVV          -> V = data[4:6]
         return round(100 * int.from_bytes(data[4:6], 'big') / 1000)
     return None
+
+def control_data_payload(h=0, s=0, v=0, bright=0, temperature=0, change_mode=0):
+    """Bouw de payload voor het Tuya `control_data` DP (DP 28).
+
+    Formaat (Tuya Generic Light Bulb Template, "Adjustment"):
+        0      change mode (0 = direct, 1 = gradient)
+        1111   H, 0-360
+        2222   S, 0-1000
+        3333   V, 0-1000
+        4444   B (wit-helderheid), 0-1000
+        5555   T (kleurtemperatuur), 0-1000
+    Alles hexadecimaal, 21 tekens totaal, bijvoorbeeld
+    `011112222333344445555`."""
+    def _clamp(value, maximum):
+        try:
+            return max(0, min(maximum, int(round(float(value)))))
+        except (TypeError, ValueError):
+            return 0
+    return "{:01x}{:04x}{:04x}{:04x}{:04x}{:04x}".format(
+        _clamp(change_mode, 1),
+        _clamp(h, 360),
+        _clamp(s, 1000),
+        _clamp(v, 1000),
+        _clamp(bright, 1000),
+        _clamp(temperature, 1000),
+    )
+
+def uses_control_data(function):
+    """True voor lampen die kleur/helderheid via `control_data` verwachten.
+
+    De Smart Led Strip uit issue #237 rapporteert `colour_data` wel, maar
+    past een `colour_data`-commando niet toe. Deze firmware heeft geen
+    `bright_value`/`bright_value_v2`; de echte aansturing loopt via
+    `control_data`. Alleen voor die devices sturen we `control_data` mee,
+    zodat lampen met een eigen helderheids-DP hun bestaande pad houden."""
+    if not function:
+        return False
+    if not searchCode('control_data', function):
+        return False
+    if searchCode('bright_value', function) or searchCode('bright_value_v2', function):
+        return False
+    return searchCode('colour_data', function) or searchCode('colour_data_v2', function)
+
+def send_light_state(dev_id, function, switch, work_mode, h, s, v,
+                     bright=0, temperature=0):
+    """Stuur kleur/helderheid naar een lamp.
+
+    `colour_data` wordt altijd meegestuurd: dat is ook de bron waaruit de
+    plugin de helderheid terugleest. Voor devices met een `control_data`
+    DP en zonder eigen helderheids-DP (de Smart Led Strip uit issue #237)
+    gaat dezelfde status daarna ook via `control_data`, omdat die firmware
+    een `colour_data`-commando wel rapporteert maar niet toepast.
+    `v`, `bright` en `temperature` staan in de 0-1000 schaal van het DP."""
+    colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
+
+    if uses_control_data(function):
+        # Alles in één 'DP instruction' versturen: deze firmware past kleur
+        # alleen toe als schakelaar, werkmodus en kleur samen aankomen, en
+        # dit voorkomt meerdere losse TCP-verbindingen voor één kleurkeuze.
+        commands = []
+        if switch:
+            commands.append((switch, True))
+        if work_mode and searchCode('work_mode', function):
+            commands.append(('work_mode', work_mode))
+        if searchCode(colour_code, function):
+            commands.append((colour_code, {'h': h, 's': s, 'v': v}))
+        payload = control_data_payload(h=h, s=s, v=v, bright=bright,
+                                       temperature=temperature)
+        Debug(device=dev_id, event='command',
+              message=f"control_data payload: {payload} (mode={work_mode})")
+        commands.append(('control_data', payload))
+        SendCommandsTuya(dev_id, commands)
+        return
+
+    if switch:
+        SendCommandTuya(dev_id, switch, True)
+    if work_mode and searchCode('work_mode', function):
+        SendCommandTuya(dev_id, 'work_mode', work_mode)
+    if searchCode(colour_code, function):
+        SendCommandTuya(dev_id, colour_code, {'h': h, 's': s, 'v': v})
 
 def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
     global tuya, devs, properties, dps_map, result, product_id, TuyaError
@@ -6612,16 +6711,25 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             color_dict = None
                             dimtuya = 100
 
-                            if work_mode == 'colour':
+                            # RGB-strip zonder eigen wit-DP (issue #237): ook in
+                            # 'white'-modus is `colour_data` de enige echte
+                            # kleurbron, dus decodeer die altijd. Sommige
+                            # firmware meldt namelijk 'white' terwijl er wel
+                            # een kleur actief is.
+                            rgb_only = (
+                                not searchCode('temp_value', StatusProperties)
+                                and not searchCode('temp_value_v2', StatusProperties)
+                                and (searchCode('colour_data', StatusProperties)
+                                     or searchCode('colour_data_v2', StatusProperties))
+                            )
+
+                            if work_mode == 'colour' or (work_mode == 'white' and rgb_only):
                                 raw_cd = StatusDeviceTuya('colour_data')
                                 if raw_cd is None:
                                     raw_cd = StatusDeviceTuya('colour_data_v2')
                                 cdata = decode_colour_data(raw_cd)
                                 if cdata is not None:
                                     color_dict = cdata
-                                pct = colour_data_brightness_pct(raw_cd)
-                                if pct is not None:
-                                    dimtuya = pct
 
                             elif work_mode == 'white':
                                 temp = StatusDeviceTuya('temp_value')
@@ -6649,10 +6757,17 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 elif searchCode('bright_value', StatusProperties):
                                     dimtuya = brightness_to_pct(StatusProperties, 'bright_value', int(StatusDeviceTuya('bright_value')))
 
-                            if color_dict is not None:
-                                color_str = json.dumps(color_dict)
-                                if str(unit.Color) != color_str:
-                                    UpdateDomoticz(dev_id, 1, color_str, nval, 0)
+                            if (not searchCode('bright_value', StatusProperties)
+                                    and not searchCode('bright_value_v2', StatusProperties)
+                                    and (searchCode('colour_data', StatusProperties) or searchCode('colour_data_v2', StatusProperties))):
+                                # Geen eigen helderheids-DP: de helderheid is de 'v'
+                                # van colour_data, ook in white/scene mode (issue #237).
+                                raw_cd_bright = StatusDeviceTuya('colour_data')
+                                if raw_cd_bright is None:
+                                    raw_cd_bright = StatusDeviceTuya('colour_data_v2')
+                                pct = colour_data_brightness_pct(raw_cd_bright)
+                                if pct is not None:
+                                    dimtuya = pct
 
                             # Write brightness first, then colour, so the colour write never clobbers sValue.
                             svalue = str(dimtuya) if currentstatus else '0'
@@ -7695,36 +7810,198 @@ def StatusDeviceTuya(Function):
         valueT = valueRaw
     return valueT
 
-def SendCommandTuya(ID, CommandName, Status):
-    sendfunction = properties[ID]['functions']
-    if isinstance(CommandName, list):
-        CommandName = CommandName[0] if CommandName else ''
+def _resolve_command(function, command_name, status):
+    """Zoek de echte DP-code en pas de schaling toe, zonder te versturen.
 
-    actual_function_name = CommandName
-    actual_status = Status
+    Gedeeld door `SendCommandTuya()` en `SendCommandsTuya()` zodat losse en
+    gebundelde commando's exact dezelfde waarde naar het device sturen.
+    Geeft (actual_function_name, actual_status)."""
+    if isinstance(command_name, list):
+        command_name = command_name[0] if command_name else ''
+
+    actual_function_name = command_name
+    actual_status = status
 
     # Zoek juiste code
-    for item in sendfunction:
+    for item in function:
         code = item.get('code', '')
-        if CommandName == code:
+        if command_name == code:
             actual_function_name = code
             break
     else:
-        for item in sendfunction:
+        for item in function:
             code = item.get('code', '')
-            if code.startswith(f"{CommandName}_") or CommandName.startswith(f"{code}_"):
+            if code.startswith(f"{command_name}_") or command_name.startswith(f"{code}_"):
                 actual_function_name = code
                 break
 
     # Schaling (brightness, temp, numeric)
-    if any(x in CommandName for x in ['bright_value', 'bright_value_v2', 'bright_value_1', 'bright_value_2', 'laser_bright']):
-        actual_status = pct_to_brightness(sendfunction, actual_function_name, Status)
-    elif any(x in CommandName for x in ['temp_value', 'temp_value_v2']):
-        actual_status = temp_value_scale(sendfunction, actual_function_name, Status)
-    elif isinstance(Status, (int, float)) and not isinstance(Status, bool):
-        actual_status = set_scale(sendfunction, actual_function_name, Status)
+    if any(x in command_name for x in ['bright_value', 'bright_value_v2', 'bright_value_1', 'bright_value_2', 'laser_bright']):
+        actual_status = pct_to_brightness(function, actual_function_name, status)
+    elif any(x in command_name for x in ['temp_value', 'temp_value_v2']):
+        actual_status = temp_value_scale(function, actual_function_name, status)
+    elif isinstance(status, (int, float)) and not isinstance(status, bool):
+        actual_status = set_scale(function, actual_function_name, status)
+
+    return actual_function_name, actual_status
+
+def _pack_colour_value(dev_id, function, h, s, v):
+    """Zet h/s/v om naar het hex-formaat dat het device voor `colour_data`
+    verwacht. Kiest v1 (RR GG BB HHHH SS VV) of v2 (HHHH SSSS VVVV) op
+    basis van wat het device rapporteert, niet op de DP-naam (issue #237).
+
+    Geeft (hex_value, v2_layout, r, g, b)."""
+    h = int(h)
+    s = int(s)
+    v = int(v)
+
+    # Als de aangeleverde s/v al in de 0..1000 schaal staan is het device
+    # sowieso v2, ook als `result` nog leeg is.
+    source_v2 = s > 255 or v > 255
+    v2_layout = colour_data_layout_v2(dev_id, function) or source_v2
+
+    h16 = min(0xFFFF, max(0, int(h)))
+    if v2_layout:
+        s16 = s if source_v2 else round(s * 1000 / 255)
+        v16 = v if source_v2 else round(v * 1000 / 255)
+        s16 = min(0xFFFF, max(0, int(s16)))
+        v16 = min(0xFFFF, max(0, int(v16)))
+        r, g, b = hsv_to_rgb_v2(h, s16, v16)
+        hex_value = f"{h16:04x}{s16:04x}{v16:04x}"
+    else:
+        s8 = s if not source_v2 else round(s * 255 / 1000)
+        v8 = v if not source_v2 else round(v * 255 / 1000)
+        s8 = min(255, max(0, int(s8)))
+        v8 = min(255, max(0, int(v8)))
+        r, g, b = hsv_to_rgb(h, s8, v8)
+        hex_value = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
+
+    return hex_value, v2_layout, r, g, b
+
+def _merge_commands_into_result(dev_id, prepared):
+    """Werk de statuscache bij met wat er zojuist verstuurd is.
+
+    Zonder dit kan een poll die door rate-limiting de oude `result[dev_id]`
+    teruggeeft de zojuist gezette kleur/helderheid meteen overschrijven
+    (hetzelfde probleem dat `_merge_pulsar_into_result()` voor Pulsar
+    oplost). Alleen codes die het device al rapporteert worden bijgewerkt.
+    """
+    held = result.get(dev_id)
+    if not isinstance(held, list):
+        return
+    values = {name: value for name, value in prepared}
+    for item in held:
+        code = item.get('code')
+        if code in values:
+            item['value'] = values[code]
+
+def SendCommandsTuya(ID, commands):
+    """Stuur meerdere DP's in één 'DP instruction' naar een device.
+
+    Sommige firmware past kleur pas toe als schakelaar, werkmodus en kleur
+    in hetzelfde commando aankomen. Bovendien voorkomt dit dat er voor elk
+    DP een aparte TCP-verbinding wordt geopend. Wordt gebruikt voor lampen
+    met een `control_data` DP (issue #237).
+
+    `commands` is een lijst van (code, waarde)-tuples. De waarde wordt op
+    dezelfde manier geschaald als in `SendCommandTuya()`."""
+    sendfunction = properties[ID]['functions']
+    resolved = [_resolve_command(sendfunction, name, value) for name, value in commands]
+
+    # Kleurwaarden omzetten naar het platte hex-formaat dat het device kent.
+    prepared = []
+    for name, value in resolved:
+        if name in ('colour_data', 'colour_data_v2') and isinstance(value, dict) and 'h' in value:
+            value = _pack_colour_value(ID, sendfunction,
+                                       value.get('h', 0), value.get('s', 0), value.get('v', 0))[0]
+        prepared.append((name, value))
+
+    dev_name = next((d.get('name', 'Unknown') for d in devs if d.get('id') == ID), ID)
+    cloud_payload = {'commands': [{'code': name, 'value': value} for name, value in prepared]}
+    _merge_commands_into_result(ID, prepared)
+
+    if ID in localtuya and ID in dps_map:
+        by_code = dps_map[ID]['by_code']
+        dps = {}
+        missing = []
+        for name, value in prepared:
+            dp_id = by_code.get(name)
+            if dp_id is None:
+                missing.append(name)
+            else:
+                dps[str(dp_id)] = value
+
+        if missing:
+            Error(device=ID, event='command',
+                  message=f"Geen dp_id voor {', '.join(missing)}; commando niet verstuurd ({dev_name})")
+            return
+
+        def _do_send():
+            try:
+                device_key = getConfigItem(ID, 'key')
+                device_version = float(localtuya[ID].get('version', '3.3'))
+                d = tinytuya.Device(ID, localtuya[ID]['ip'], device_key)
+                d.set_version(device_version)
+                d.socketRetryLimit = 1
+                d.socketRetryDelay = 1
+                if hasattr(d, 'set_socketTimeout'):
+                    d.set_socketTimeout(3)
+                elif hasattr(d, 'set_timeout'):
+                    d.set_timeout(3)
+                elif hasattr(d, 'socketTimeout'):
+                    d.socketTimeout = 3
+                if hasattr(d, 'set_socketPersistent'):
+                    d.set_socketPersistent(False)
+
+                if device_version == 3.1:
+                    # v3.1 stuurt fire-and-forget: er is geen antwoord om op
+                    # te wachten, dus een lege return is hier normaal.
+                    d.set_multiple_values(dps, nowait=True)
+                else:
+                    result = d.set_multiple_values(dps)
+                    if not result or 'Error' in result or 'Err' in result:
+                        raise Exception(result)
+
+                Log(event='command', message=f"[LOCAL] Commands sent: {dps} ({dev_name})")
+                return
+
+            except Exception as e:
+                Debug(event='command', message=f"[LOCAL FAILED] {dev_name}, fallback to cloud: {e}")
+                try:
+                    if not testdata:
+                        tuya.sendcommand(ID, cloud_payload, 'iot-03/devices/')
+                    Log(event='command',
+                        message=f"[CLOUD] Command sent to Tuya: {dev_name}, {cloud_payload}, iot-03/devices/")
+                except Exception as ce:
+                    Error(event='command', message=f"[CLOUD FAILED] {dev_name}: {ce}")
+
+        threading.Thread(target=_do_send, daemon=True).start()
+        Log(event='command', message=f"[LOCAL] Commands queued: {dps} ({dev_name})")
+        return
+
+    #------ FALLBACK: TUYA CLOUD------
+    if not testdata:
+        tuya.sendcommand(ID, cloud_payload, 'iot-03/devices/')
+
+    Log(event='command',
+        message=f"[CLOUD] Command sent to Tuya: {dev_name}, {cloud_payload}, iot-03/devices/")
+
+def SendCommandTuya(ID, CommandName, Status):
+    sendfunction = properties[ID]['functions']
+    actual_function_name, actual_status = _resolve_command(sendfunction, CommandName, Status)
 
     Debug(event='command', message=f"SendCommand: {ID} | {actual_function_name} = {actual_status}")
+
+    # Kleur gaat als platte hex naar het device en naar de cloud, niet als
+    # {'h','s','v'}-dict (issue #237).
+    preview_status = actual_status
+    if (actual_function_name in ('colour_data', 'colour_data_v2')
+            and isinstance(actual_status, dict) and 'h' in actual_status):
+        preview_status = _pack_colour_value(
+            ID, sendfunction,
+            actual_status.get('h', 0),
+            actual_status.get('s', 0),
+            actual_status.get('v', 0))[0]
 
     # Get device name from devs list for all logging
     dev_name = next((d.get('name', 'Unknown') for d in devs if d.get('id') == ID), ID)
@@ -7739,6 +8016,10 @@ def SendCommandTuya(ID, CommandName, Status):
 
         # start background thread to avoid blocking Domoticz main loop
         def _do_send():
+            # `cloud_status` is de waarde zoals die naar het device en naar de
+            # cloud-fallback gaat. Voor kleur is dat het platte hex-formaat,
+            # niet de {'h','s','v'}-dict (issue #237).
+            cloud_status = preview_status
             try:
                 dp_id = dps_map[ID]['by_code'].get(actual_function_name)
                 if dp_id is None:
@@ -7778,29 +8059,18 @@ def SendCommandTuya(ID, CommandName, Status):
                         d.set_status(actual_status, int(dp_id))
                 elif (actual_function_name in ('colour_data', 'colour_data_v2')
                         and isinstance(actual_status, dict) and 'h' in actual_status):
-                    h = int(actual_status.get('h', 0))
-                    s = int(actual_status.get('s', 0))
-                    v = int(actual_status.get('v', 0))
                     # Bepaal het formaat op basis van wat het device zelf
                     # rapporteert, niet op de DP-naam: de Smart Led Strip
                     # (issue #237) gebruikt het v2-formaat op `colour_data`.
-                    v2_layout = colour_data_layout_v2(ID, sendfunction)
-                    # Bepaal in welke schaal de aangeleverde s/v staan.
-                    source_v2 = s > 255 or v > 255
-                    if v2_layout:
-                        # v2: 6 bytes HHHH SSSS VVVV (0..1000).
-                        s16 = s if source_v2 else round(s * 1000 / 255)
-                        v16 = v if source_v2 else round(v * 1000 / 255)
-                        s16 = min(0xFFFF, max(0, int(s16)))
-                        v16 = min(0xFFFF, max(0, int(v16)))
-                        r, g, b = hsv_to_rgb_v2(h, s16, v16)
-                    else:
-                        # v1: 7 bytes RR GG BB HHHH SS VV (0..255).
-                        s8 = s if not source_v2 else round(s * 255 / 1000)
-                        v8 = v if not source_v2 else round(v * 255 / 1000)
-                        s8 = min(255, max(0, int(s8)))
-                        v8 = min(255, max(0, int(v8)))
-                        r, g, b = hsv_to_rgb(h, s8, v8)
+                    hex_colour, v2_layout, r, g, b = _pack_colour_value(
+                        ID, sendfunction,
+                        actual_status.get('h', 0),
+                        actual_status.get('s', 0),
+                        actual_status.get('v', 0))
+
+                    # De cloud-fallback hieronder verwacht dezelfde platte
+                    # waarde die het device kent, geen {'h','s','v'}-dict.
+                    cloud_status = hex_colour
 
                     if hasattr(d, 'set_colour'):
                         # Tuya's own helper builds the packed format (only on BulbDevice)
@@ -7809,11 +8079,6 @@ def SendCommandTuya(ID, CommandName, Status):
                         else:
                             d.set_colour(r, g, b)
                     else:
-                        h16 = min(0xFFFF, max(0, int(h)))
-                        if v2_layout:
-                            hex_colour = f"{h16:04x}{s16:04x}{v16:04x}"
-                        else:
-                            hex_colour = f"{r:02x}{g:02x}{b:02x}{h16:04x}{s8:02x}{v8:02x}"
                         if device_version == 3.1:
                             d.set_status(hex_colour, int(dp_id), nowait=True)
                         else:
@@ -7831,7 +8096,7 @@ def SendCommandTuya(ID, CommandName, Status):
                     if not result or 'Error' in result or 'Err' in result:
                         raise Exception(result)
 
-                Log(event='command', message=f"[LOCAL] Command sent: dp_id {dp_id} = {actual_status} ({dev_name})")
+                Log(event='command', message=f"[LOCAL] Command sent: dp_id {dp_id} = {cloud_status} ({dev_name})")
                 return
 
             except Exception as e:
@@ -7846,16 +8111,16 @@ def SendCommandTuya(ID, CommandName, Status):
                     if not testdata:
                         tuya.sendcommand(
                             ID,
-                            {'commands': [{'code': actual_function_name, 'value': actual_status}]},
+                            {'commands': [{'code': actual_function_name, 'value': cloud_status}]},
                             uri
                         )
 
-                    Log(event='command', message=f"[CLOUD] Command sent to Tuya: {dev_name}, { {'commands': [{'code': actual_function_name, 'value': actual_status}]} }, {uri}")
+                    Log(event='command', message=f"[CLOUD] Command sent to Tuya: {dev_name}, { {'commands': [{'code': actual_function_name, 'value': cloud_status}]} }, {uri}")
                 except Exception as ce:
                     Error(event='command', message=f"[CLOUD FAILED] {dev_name}: {ce}")
 
         threading.Thread(target=_do_send, daemon=True).start()
-        Log(event='command', message=f"[LOCAL] Command queued: dp_id {dp_id_preview} = {actual_status} ({dev_name})")
+        Log(event='command', message=f"[LOCAL] Command queued: dp_id {dp_id_preview} = {preview_status} ({dev_name})")
         return
 
     #------ FALLBACK: TUYA CLOUD------
@@ -7867,11 +8132,11 @@ def SendCommandTuya(ID, CommandName, Status):
     if not testdata:
         tuya.sendcommand(
             ID,
-            {'commands': [{'code': actual_function_name, 'value': actual_status}]},
+            {'commands': [{'code': actual_function_name, 'value': preview_status}]},
             uri
         )
 
-    Log(event='command', message=f"[CLOUD] Command sent to Tuya: {dev_name}, { {'commands': [{'code': actual_function_name, 'value': actual_status}]} }, {uri}")
+    Log(event='command', message=f"[CLOUD] Command sent to Tuya: {dev_name}, { {'commands': [{'code': actual_function_name, 'value': preview_status}]} }, {uri}")
 
 def pct_to_brightness(device_functions, actual_function_name, pct):
     if device_functions and actual_function_name:
