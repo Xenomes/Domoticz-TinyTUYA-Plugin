@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0A" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0A</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2377,21 +2377,31 @@ class BasePlugin:
                                                  h=0, s=0, v=v_scaled,
                                                  bright=v_scaled, temperature=t_tuya)
                             else:
+                                # Rauwe kleur die het device zelf rapporteert.
+                                # Die is exact (geen RGB<->HSV afronding) en
+                                # wordt hergebruikt als de gekozen kleur gelijk
+                                # is, zodat alleen de helderheid verandert.
+                                raw_cd = None
+                                for it in (result.get(DeviceID) or []):
+                                    if it.get('code') in ('colour_data', 'colour_data_v2'):
+                                        raw_cd = it.get('value')
+                                        break
+                                raw_hs = _colour_hs_from_raw(raw_cd)
+
                                 h = s = None
                                 if len(Color) != 0 and Color.get('m') == 3:
                                     if use_v1000:
                                         h, s, _ = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
                                     else:
                                         h, s, _ = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
+                                    # Kleur ongewijzigd (alleen brightness)? Dan de
+                                    # exacte H/S van het device gebruiken in plaats
+                                    # van de terug-gerekende RGB-waarde (issue #237).
+                                    if _colour_hs_close(raw_hs, (h, s)):
+                                        h, s = raw_hs
                                 if h is None:
-                                    raw_cd = None
-                                    for it in (result.get(DeviceID) or []):
-                                        if it.get('code') in ('colour_data', 'colour_data_v2'):
-                                            raw_cd = it.get('value')
-                                            break
-                                    hs = _colour_hs_from_raw(raw_cd)
-                                    if hs is not None:
-                                        h, s = hs
+                                    if raw_hs is not None:
+                                        h, s = raw_hs
                                     else:
                                         h, s = 0, (1000 if use_v1000 else 255)
                                 # Als er geen verzadiging is (wit/grijs) ook de
@@ -3715,6 +3725,26 @@ def _colour_hs_from_raw(raw):
         return int.from_bytes(data[3:5], 'big'), data[5]
     return None
 
+def _colour_hs_close(a, b, hue_tolerance=3, sat_tolerance=12):
+    """True als twee (h, s)-paren dezelfde kleur voorstellen.
+
+    `decode_colour_data()` rekent H/S om naar RGB op volle helderheid; bij
+    het terugrekenen van RGB naar HSV gaat een paar eenheden saturatie
+    verloren (224/978 -> 224/976). Voor een brightness-only wijziging is
+    dat verschil onzichtbaar, maar het zorgt er wel voor dat de plugin een
+    net andere `colour_data`/`control_data` stuurt dan het device zelf
+    rapporteert. Met deze tolerantie kan de plugin de *rauwe* H/S van het
+    device hergebruiken zodat de payload exact hetzelfde blijft
+    (issue #237)."""
+    if a is None or b is None:
+        return False
+    try:
+        ah, as_ = int(a[0]), int(a[1])
+        bh, bs = int(b[0]), int(b[1])
+    except (TypeError, ValueError, IndexError):
+        return False
+    return abs(ah - bh) <= hue_tolerance and abs(as_ - bs) <= sat_tolerance
+
 def colour_data_brightness_pct(raw_cd):
     """Haal de helderheid (v) uit een Tuya colour_data waarde en geef
     die terug als percentage 0..100. Ondersteunt alle drie de vormen:
@@ -3813,12 +3843,22 @@ def send_light_state(dev_id, function, switch, work_mode, h, s, v,
             commands.append((switch, True))
         if work_mode and searchCode('work_mode', function):
             commands.append(('work_mode', work_mode))
+
+        # `colour_data` en `control_data` uit exact dezelfde h/s/v opbouwen.
+        # Zo kan de logregel bewijzen dat beide DP's dezelfde kleur dragen en
+        # kan een brightness-wijziging de door het device gerapporteerde
+        # waarde byte-voor-byte reproduceren (issue #237).
+        packed_colour = None
         if searchCode(colour_code, function):
-            commands.append((colour_code, {'h': h, 's': s, 'v': v}))
+            packed_colour = _pack_colour_value(dev_id, function, h, s, v)[0]
+            commands.append((colour_code, packed_colour))
+
         payload = control_data_payload(h=h, s=s, v=v, bright=bright,
                                        temperature=temperature)
         Debug(device=dev_id, event='command',
-              message=f"control_data payload: {payload} (mode={work_mode})")
+              message=f"control_data payload: {payload} "
+                      f"(colour_data={packed_colour}, h={h} s={s} v={v} "
+                      f"bright={bright} temp={temperature} mode={work_mode})")
         commands.append(('control_data', payload))
         SendCommandsTuya(dev_id, commands)
         return
@@ -6751,6 +6791,13 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 cdata = decode_colour_data(raw_cd)
                                 if cdata is not None:
                                     color_dict = cdata
+                                    hs = _colour_hs_from_raw(raw_cd)
+                                    if hs is not None:
+                                        Debug(device=dev_id, event='colour',
+                                              message=f"colour_data {raw_cd} -> "
+                                                      f"h={hs[0]} s={hs[1]} "
+                                                      f"rgb={cdata['r']},{cdata['g']},{cdata['b']} "
+                                                      f"(work_mode={work_mode})")
 
                             elif work_mode == 'white':
                                 temp = StatusDeviceTuya('temp_value')
@@ -7877,9 +7924,13 @@ def _pack_colour_value(dev_id, function, h, s, v):
     v = int(v)
 
     # Als de aangeleverde s/v al in de 0..1000 schaal staan is het device
-    # sowieso v2, ook als `result` nog leeg is.
+    # sowieso v2, ook als `result` nog leeg is. Devices die hun kleur via
+    # `control_data` krijgen (issue #237) zijn altijd v2, ook bij een lage
+    # helderheid waarbij s/v toevallig onder 255 blijven.
     source_v2 = s > 255 or v > 255
-    v2_layout = colour_data_layout_v2(dev_id, function) or source_v2
+    v2_layout = (colour_data_layout_v2(dev_id, function)
+                 or uses_control_data(function)
+                 or source_v2)
 
     h16 = min(0xFFFF, max(0, int(h)))
     if v2_layout:

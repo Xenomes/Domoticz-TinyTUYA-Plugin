@@ -1789,7 +1789,39 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.0)
+### Current (Version 3.4.0A)
+
+**Smart Led Strip colour round-trip (#237)**
+
+The Led Cristal Terraza (`dd`, `htvilqbp8xfctgke`) reports
+`colour_data` as a v2 6-byte frame (`00e003d203e8` = H 224, S 978,
+V 1000) and expects `control_data` (DP 28) in the
+`{mode}{H:04x}{S:04x}{V:04x}{B:04x}{T:04x}` layout. The send path now
+guarantees the two DPs describe the same colour:
+
+- When a `Set Level` does not change the colour (the requested H/S is
+  within `_colour_hs_close()` of the device's reported H/S), the plugin
+  reuses the **raw** H/S from `colour_data` instead of the value
+  round-tripped through RGB. A brightness-only change therefore
+  reproduces `00e003d203e8` byte-for-byte instead of drifting to
+  `00e003d003e8`.
+- `_pack_colour_value()` always chooses the v2 layout for
+  `uses_control_data()` devices, even when a low brightness would make
+  `s`/`v` look like v1 values. Previously a dim white command could be
+  packed as a v1 frame and ignored by the strip.
+- `send_light_state()` builds `colour_data` and `control_data` from the
+  same H/S/V and logs both in one Debug line:
+  `control_data payload: <payload> (colour_data=<hex>, h=.. s=.. v=.. ...)`.
+  If the payload ever disagrees with the reported frame, this line shows
+  which H/S/V produced it.
+- The poll loop logs the decoded colour at Debug level:
+  `colour_data <raw> -> h=.. s=.. rgb=r,g,b (work_mode=..)`.
+
+Note: a `control_data` payload of `0000203cc03e800000000` decodes to
+H 2, S 972, V 1000 — a red colour, not the blue `00e003d203e8`. That
+means Domoticz sent a red `Color` (usually a stale tile), not that the
+packing was wrong. Check the new `colour_data=` field in the same log
+line to see what the plugin actually sent.
 
 **Leftover `(NOT SUPPORTED)` Text unit on switch devices**
 
