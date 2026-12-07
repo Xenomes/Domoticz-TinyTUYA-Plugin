@@ -103,6 +103,16 @@ bump the minor version instead (3.3.x → 3.4.0). Same rule for the next
 ones: 3.4.x → 3.5.0, and so on. The project owner has explicitly asked
 for this numbering; do not "continue counting" into 3.3.10.
 
+### CHANGELOG style
+
+The `Information` column in `CHANGELOG.md` is a one-line summary of at
+most **40 characters**. Keep it short and factual, e.g.
+`Led Strip #237: decode v2 colour frame` or
+`Log device removed once, skip polling`. Do not paste long
+explanations into the table: the detailed story belongs in
+`AGENTS.md` under *Recent Work*. The project owner explicitly asked
+for the 40-character limit; count the characters before committing.
+
 ## Cloud usage counters
 
 Purpose: make visible how much of the monthly Tuya budget (API calls +

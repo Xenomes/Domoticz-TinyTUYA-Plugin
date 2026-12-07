@@ -174,8 +174,8 @@
 | 3.3.5 | Add Redkey R10 device (vacuum cleaner) #236 |
 | 3.3.6 | Fix stale values with cloud #235 |
 | 3.3.7 | Support dehumidifiers that report `range` instead of `step` (Vibrix DryFlow20 Pro) |
-| 3.3.8 | Fix Smart Led Strip colour/brightness (#237): decode the v2 6-byte colour frame on `colour_data`, choose the write layout from the device's reported value, and use `colour_data`'s `v` for brightness when there is no `bright_value` DP |
-| 3.3.9 | Smart Led Strip (#237): send colour, mode and switch as one `control_data` DP instruction (the DP Tuya's app uses for stepless colour/brightness), decode `colour_data` in white mode on devices without a white DP, and widen the bundled cloud fallback to the packed hex value |
-| 3.4.0 | Repair leftover `(NOT SUPPORTED)`/`(Unknown Device)` Text placeholders on Unit 1 of switch devices in place (keeps unit number/IDX), update `switch_9` in the multi-gang status loop, and add the device's own `add_ele` kWh counter as an inactive Unit 23 next to the integrated Unit 14 |
-| 3.4.0A | Smart Led Strip (#237) colour round-trip: reuse the device's own `colour_data` H/S when only brightness changes so the payload reproduces the reported frame byte-for-byte (`00e003d203e8`), always pack the v2 layout for `control_data` devices (also at low brightness), log `colour_data` and `control_data` together, and decode/log the colour read from `colour_data` |
-| 3.4.0B | Report a device that was deleted in Domoticz (all units gone) while Tuya still reports it with one clear `event="device removed"` line instead of `Device read failed` on every heartbeat, and skip it before the LAN/cloud read so it stops costing API calls |
+| 3.3.8 | Led Strip #237: decode v2 colour frame |
+| 3.3.9 | Led Strip #237: use control_data (DP28) |
+| 3.4.0 | Repair stale Text unit, add kWh Unit 23 |
+| 3.4.0A | Led Strip #237: exact colour round-trip |
+| 3.4.0B | Log device removed once, skip polling |
