@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0b" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0c" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0b</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0c</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -3289,52 +3289,7 @@ class BasePlugin:
                         mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
                         SendCommandTuya(DeviceID, 'mode', mode[int(Level / 10)])
                         UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                    elif Command == 'Set Level' and Unit == 5:
-                        mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
-                        SendCommandTuya(DeviceID, 'work_mode', mode[int(Level / 10)])
-                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                    elif Command == 'Set Color' and Unit == 6:
-                        colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
-                        if searchCode('colour_data', function):
-                            if searchCode('lightmode', function):
-                                for item in function:
-                                    if item['code'] == 'lightmode':
-                                        the_values = json.loads(item['values'])
-                                        modes = []
-                                        if item['type'] == 'Bitmap':
-                                            modes.extend(the_values.get('label', []))
-                                        else:
-                                            modes.extend(the_values.get('range', []))
-                                        steady = None
-                                        for cand in ('steady', 'static', 'normal', 'constant'):
-                                            for m in modes:
-                                                if str(m).lower() == cand:
-                                                    steady = m
-                                                    break
-                                            if steady:
-                                                break
-                                        if steady is None and len(modes) > 2:
-                                            steady = modes[2]
-                                        if steady is not None:
-                                            SendCommandTuya(DeviceID, 'lightmode', steady)
-                                        break
-                            if len(Color) > 0 and 'm' in Color:
-                                if Color['m'] == 2:
-                                    if searchCode('work_mode', function):
-                                        SendCommandTuya(DeviceID, 'work_mode', 'white')
-                                    colour_data_value = {"h": 0, "s": 0, "v": Level}
-                                elif Color['m'] == 3:
-                                    if searchCode('work_mode', function):
-                                        SendCommandTuya(DeviceID, 'work_mode', 'colour')
-                                    h, s, v = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
-                                    colour_data_value = {"h": h, "s": s, "v": v}
-                                else:
-                                    colour_data_value = {"h": 0, "s": 0, "v": Level}
-                            else:
-                                colour_data_value = {"h": 0, "s": 0, "v": Level}
-                            SendCommandTuya(DeviceID, colour_code, colour_data_value)
-                            UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
-                    dehumidifier_toggles = {9: 'child_lock', 10: 'anion', 11: 'filter_life', 13: 'runtime_total_reset'}
+                    dehumidifier_toggles = {9: 'child_lock', 10: 'anion', 11: 'filter_reset', 13: 'runtime_total_reset'}
                     if Unit in dehumidifier_toggles and Command in ('On', 'Off'):
                         code = dehumidifier_toggles[Unit]
                         on = (Command == 'On')
@@ -6041,7 +5996,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Temperature + Humidity)", DeviceID=dev_id, Unit=8, Type=82, Subtype=5, Used=1).Create()
                         if createDevice(dev_id, 9) and searchCode('child_lock', FunctionProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Child lock)", DeviceID=dev_id, Unit=9, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        if createDevice(dev_id, 10) and searchCode('switch', FunctionProperties):
+                        if createDevice(dev_id, 10) and (searchCode('anion', FunctionProperties) or searchCode('anion', StatusProperties)):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Anion)", DeviceID=dev_id, Unit=10, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
                         if createDevice(dev_id, 11) and searchCode('filter_reset', FunctionProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Filter reset)", DeviceID=dev_id, Unit=11, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
@@ -7540,21 +7495,15 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             update_select_device('fan_speed_enum', 3)
                             update_select_device('mode', 4)
                             update_value_device('fault', 5)
-                            if searchCode('colour_data', StatusProperties):
-                                cdata = decode_colour_data(StatusDeviceTuya('colour_data'))
-                                if cdata is not None:
-                                    svalue = json.dumps(cdata)
-                                    if str(Devices[dev_id].Units[6].sValue) != svalue:
-                                        UpdateDomoticz(dev_id, 6, svalue, 1, 0)
-                            update_value_device('temp_indoor', 7)
-                            update_nvalue_device('humidity_indoor', 8)
-                            update_dualvalue_device('temp_indoor', 'humidity_indoor', 9)
-                            update_bool_device('child_lock', 10)
-                            update_bool_device('anion', 11)
-                            update_bool_device('filter_reset', 12)
-                            update_value_device('filter_life', 13)
-                            update_bool_device('runtime_total_reset', 14)
-                            update_value_device('type_of_equipment', 15)
+                            update_value_device('temp_indoor', 6)
+                            update_nvalue_device('humidity_indoor', 7)
+                            update_dualvalue_device('temp_indoor', 'humidity_indoor', 8)
+                            update_bool_device('child_lock', 9)
+                            update_bool_device('anion', 10)
+                            update_bool_device('filter_reset', 11)
+                            update_value_device('filter_life', 12)
+                            update_bool_device('runtime_total_reset', 13)
+                            update_value_device('type_of_equipment', 14)
 
                         if dev_type == 'vacuum':
                             # Support both old and new naming conventions (e.g., Redkey R10)

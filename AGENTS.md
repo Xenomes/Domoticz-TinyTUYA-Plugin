@@ -1805,7 +1805,54 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.0B)
+### Current (Version 3.4.0c)
+
+**Dehumidifier units 6-14 restored (status block was off by one)**
+
+Commit `88de5c3` ("Fix Colour typo in dehumidifier RGB Set Color
+handler") copied the aromatherapy RGB handler into the dehumidifier
+`onCommand` block and, to make room for it, inserted a `colour_data`
+block at Unit 6 in the dehumidifier status block and shifted every unit
+after it by +1. The dehumidifier creation block never creates a colour
+unit (Unit 6 is Temperature, units 5-14 were already taken), so the
+result was:
+
+| Unit | Created as | Received after `88de5c3` |
+|---|---|---|
+| 5 | Fault (Text) | *`Set Level` handler sent `work_mode`* |
+| 6 | Temperature | colour JSON (or `KeyError(1)` when unit 6 was absent) |
+| 7 | Humidity | temperature |
+| 8 | Temperature + Humidity | humidity |
+| 9 | Child lock (switch) | `temp;hum;0` |
+| 10 | Anion | child_lock |
+| 11 | Filter reset | anion |
+| 12 | Filter life (243/6) | filter_reset |
+| 13 | Runtime total reset | filter_life |
+| 14 | Runtime (Custom `1;Hour`) | runtime_total_reset |
+| 15 | *does not exist* | type_of_equipment |
+
+Fixed by restoring the pre-`88de5c3` mapping:
+`fault 5`, `temp_indoor 6`, `humidity_indoor 7`,
+`temp_indoor+humidity_indoor 8`, `child_lock 9`, `anion 10`,
+`filter_reset 11`, `filter_life 12`, `runtime_total_reset 13`,
+`type_of_equipment 14`.
+
+Also fixed in the same block:
+
+- Removed the dead `Set Level` Unit 5 (`work_mode`) and `Set Color`
+  Unit 6 handlers from `onCommand`. The dehumidifier never creates those
+  units (unit 5 is a Text fault sensor, unit 6 a temperature sensor), so
+  they were unreachable copies of the aromatherapy block.
+- `dehumidifier_toggles` Unit 11 sent the `filter_life` DP, but Unit 11
+  is the **Filter reset** switch; it now sends `filter_reset`. Unit 12
+  (`filter_life`, 243/6) is read-only.
+- The Anion unit (10) was gated on `searchCode('switch', ...)`, so every
+  dehumidifier got a phantom Anion tile that could never change. It is
+  now gated on `anion` (functions **or** status), so only devices that
+  report the DP get the unit. Existing units keep their number.
+
+If a dehumidifier model really has an RGB light, it needs a **new** unit
+number (15+), gated on `colour_data`; it must not reuse 6.
 
 **Device removed in Domoticz while Tuya still reports it**
 

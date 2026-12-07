@@ -179,3 +179,4 @@
 | 3.4.0 | Repair stale (NOT SUPPORTED) Text Unit 1, update switch_9, add add_ele as inactive kWh Unit 23 |
 | 3.4.0a | Led Strip #237: reuse device H/S on brightness-only changes so colour_data round-trips exactly |
 | 3.4.0b | Log one 'device removed' line instead of 'Device read failed' for a device deleted in Domoticz |
+| 3.4.0c | Dehumidifier: restore unit 6-14 status mapping broken by a copied RGB block |
