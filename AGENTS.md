@@ -1789,7 +1789,38 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.0A)
+### Current (Version 3.4.0B)
+
+**Device removed in Domoticz while Tuya still reports it**
+
+Deleting a device in Setup → Devices while the Tuya app (or a stale
+`debug_devices.json`) still lists it left a `Devices[dev_id]` entry with
+an empty `Units` dict. Every status block starts from `Units[1]`, so the
+poll raised `KeyError(1)` and the outer handler logged
+`Device read failed: <name> (<id>) line <n>` on every heartbeat, twice
+per cycle.
+
+- `_domoticz_units_missing(dev_id)` — True only when Domoticz still
+  knows the ID but has **no** units for it. A device Domoticz never
+  knew returns False, so the normal creation path still runs.
+- `_skip_removed_in_domoticz(dev_id)` — returns True when the device
+  must be skipped and logs one INFO line with the `device removed`
+  event tag the first time:
+  `device was removed from Domoticz (all units deleted); status
+  updates skipped. Remove it from the Tuya app as well, or restart the
+  plugin so its units are created again`.
+  In testdata mode the line adds a hint that the device is still listed
+  in the stale `debug_*.json` files.
+- The ID is remembered in the module-level `removed_in_domoticz` set
+  (cleared in `onStop()`), so the line appears once per plugin start,
+  not on every poll.
+- The guard runs in `onHandleThread()` **before** the LAN/cloud read
+  (so a removed device stops costing cloud API calls) and again
+  **after** the creation block (a re-created device is not skipped and
+  a device whose creation did not produce any unit cannot fall into the
+  `Units[1]` status blocks).
+- `testdata` and `fulllocal` now have module-level defaults, so helper
+  code can read them before `onStart()`.
 
 **Smart Led Strip colour round-trip (#237)**
 

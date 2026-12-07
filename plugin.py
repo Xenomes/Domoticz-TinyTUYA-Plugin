@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0A" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0B" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0A</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0B</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -146,6 +146,10 @@ import locale
 last_update = 0
 last_ip_scan = 0
 TuyaError = None
+# Filled in onStart(); declared here so helpers can read them safely before
+# the first start (e.g. in a unit test or after a failed onStart).
+testdata = False
+fulllocal = False
 
 # Prevents overlapping heartbeat poll cycles from blocking onCommand
 _handle_lock = threading.Lock()
@@ -160,6 +164,12 @@ SENSITIVE_PARAMETERS = frozenset({'Username', 'Password'})
 # every update path (cloud poll, LAN listener, Pulsar fast path, testdata)
 # so an orphaned device is never read again after being marked inactive.
 orphaned_devices = set()
+
+# Device IDs that no longer have any unit in Domoticz (the user deleted them
+# in Setup > Devices) while Tuya -- or a stale testdata dump -- still reports
+# them. Reported once with a clear "device removed" line instead of a
+# "Device read failed" error on every heartbeat.
+removed_in_domoticz = set()
 
 # --- Tuya Pulsar (realtime push) support -----------------------------------
 # Optional dependency: pip3 install tuya-connector-python --break-system-packages
@@ -2196,6 +2206,7 @@ class BasePlugin:
 
         global orphaned_devices
         orphaned_devices.clear()
+        removed_in_domoticz.clear()
         stop_pulsar_listener()
         stop_local_listeners()
 
@@ -4223,6 +4234,14 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                 FunctionProperties = json.loads(FunctionProperties)
             if isinstance(ResultValue, str):
                 ResultValue = json.loads(ResultValue)
+
+            # A device that Domoticz no longer has any unit for (deleted in
+            # Setup > Devices) cannot be read or updated. Skip it before the
+            # LAN/cloud read so it does not keep costing cloud calls or spam
+            # "Device read failed". Only during normal polling: on startup the
+            # creation block below may still (re)create its units.
+            if not startup and _skip_removed_in_domoticz(dev_id):
+                continue
 
             # LOCAL FIRST
             try:
@@ -6458,6 +6477,13 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         'version': deviceinfo.get('version', '3.3')
                     }
                 )
+
+            # After the creation block: a device that still has no unit is
+            # gone from Domoticz (deleted in Setup > Devices) while Tuya still
+            # reports it. Do not fall into the status blocks below, which all
+            # assume Units[1] exists, and say once that it was removed.
+            if _skip_removed_in_domoticz(dev_id):
+                continue
 
             if Devices:
                 battery = is_battery_device(StatusProperties)
@@ -8901,6 +8927,47 @@ def _note_cloud_error(dev_id, dev_name, exc):
             _mark_orphaned_device_inactive(dev_id, dev_name)
     except Exception:
         pass
+
+def _domoticz_units_missing(dev_id):
+    """True when Domoticz still knows the device ID but has no unit for it.
+
+    A device can be deleted in Setup > Devices while the Tuya account still
+    reports it (or while a stale testdata dump still lists it). Domoticz
+    then keeps a `Devices[dev_id]` entry with an empty `Units` dict, and
+    every status block that starts from `Units[1]` raises `KeyError(1)`,
+    which the outer handler turned into a `Device read failed` line on every
+    heartbeat.
+
+    Only an existing-but-empty entry counts as removed: a device Domoticz
+    never knew is left alone so the creation path can still run.
+    """
+    try:
+        if dev_id not in Devices:
+            return False
+        return not bool(Devices[dev_id].Units)
+    except Exception:
+        return False
+
+def _skip_removed_in_domoticz(dev_id):
+    """Skip a device that was removed in Domoticz but is still in Tuya.
+
+    Returns True when the caller must skip the device. The reason is logged
+    once with the `device removed` event tag, so a user recognises their own
+    deletion instead of seeing `Device read failed` every poll.
+    """
+    if not _domoticz_units_missing(dev_id):
+        return False
+    if dev_id not in removed_in_domoticz:
+        removed_in_domoticz.add(dev_id)
+        hint = (" (testdata mode: this device is still listed in a stale "
+                "debug_devices.json / debug_functions.json / debug_result.json)"
+                if testdata else "")
+        Log(device=dev_id, event="device removed",
+            message="device was removed from Domoticz (all units deleted); "
+                    "status updates skipped. Remove it from the Tuya app as "
+                    "well, or restart the plugin so its units are created "
+                    "again" + hint)
+    return True
 
 def _mark_orphaned_device_inactive(dev_id, dev_name):
     """A device exists in Domoticz for this hardware instance but Tuya no
