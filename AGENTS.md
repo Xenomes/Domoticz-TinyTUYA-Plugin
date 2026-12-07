@@ -730,6 +730,12 @@ The new log line to grep for when testing orphaned device handling is
 
     Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>"
 
+**NEVER push automatically.** The project owner wants to test on real
+hardware first. Commit locally if it helps to keep the work together,
+but do not run `git push` (and do not create a PR) until the owner has
+explicitly confirmed that the change works. When in doubt, leave the
+commits unpushed and ask.
+
 ### Version bump
 
 The version number lives in **two places** in the XML header of
