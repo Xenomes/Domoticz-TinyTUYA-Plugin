@@ -1825,8 +1825,8 @@ per cycle.
   `device was removed from Domoticz (all units deleted); status
   updates skipped. Remove it from the Tuya app as well, or restart the
   plugin so its units are created again`.
-  In testdata mode the line adds a hint that the device is still listed
-  in the stale `debug_*.json` files.
+  In testdata mode the line adds a hint that the debug fixture still
+  lists the device (so a restart recreates it).
 - The ID is remembered in the module-level `removed_in_domoticz` set
   (cleared in `onStop()`), so the line appears once per plugin start,
   not on every poll.

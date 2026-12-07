@@ -8959,8 +8959,8 @@ def _skip_removed_in_domoticz(dev_id):
         return False
     if dev_id not in removed_in_domoticz:
         removed_in_domoticz.add(dev_id)
-        hint = (" (testdata mode: this device is still listed in a stale "
-                "debug_devices.json / debug_functions.json / debug_result.json)"
+        hint = (" (testdata mode: the debug fixture still lists this device, "
+                "so a plugin restart recreates its units)"
                 if testdata else "")
         Log(device=dev_id, event="device removed",
             message="device was removed from Domoticz (all units deleted); "
