@@ -177,5 +177,5 @@
 | 3.3.8 | Led Strip #237: decode v2 6-byte colour frame on colour_data, write layout from reported value |
 | 3.3.9 | Led Strip #237: send switch, work_mode and colour_data as one control_data (DP28) instruction |
 | 3.4.0 | Repair stale (NOT SUPPORTED) Text Unit 1, update switch_9, add add_ele as inactive kWh Unit 23 |
-| 3.4.0A | Led Strip #237: reuse device H/S on brightness-only changes so colour_data round-trips exactly |
-| 3.4.0B | Log one 'device removed' line instead of 'Device read failed' for a device deleted in Domoticz |
+| 3.4.0a | Led Strip #237: reuse device H/S on brightness-only changes so colour_data round-trips exactly |
+| 3.4.0b | Log one 'device removed' line instead of 'Device read failed' for a device deleted in Domoticz |
