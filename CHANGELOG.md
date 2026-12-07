@@ -174,8 +174,8 @@
 | 3.3.5 | Add Redkey R10 device (vacuum cleaner) #236 |
 | 3.3.6 | Fix stale values with cloud #235 |
 | 3.3.7 | Support dehumidifiers that report `range` instead of `step` (Vibrix DryFlow20 Pro) |
-| 3.3.8 | Led Strip #237: decode v2 colour frame |
-| 3.3.9 | Led Strip #237: use control_data (DP28) |
-| 3.4.0 | Repair stale Text unit, add kWh Unit 23 |
-| 3.4.0A | Led Strip #237: exact colour round-trip |
-| 3.4.0B | Log device removed once, skip polling |
+| 3.3.8 | Led Strip #237: decode v2 6-byte colour frame on colour_data, write layout from reported value |
+| 3.3.9 | Led Strip #237: send switch, work_mode and colour_data as one control_data (DP28) instruction |
+| 3.4.0 | Repair stale (NOT SUPPORTED) Text Unit 1, update switch_9, add add_ele as inactive kWh Unit 23 |
+| 3.4.0A | Led Strip #237: reuse device H/S on brightness-only changes so colour_data round-trips exactly |
+| 3.4.0B | Log one 'device removed' line instead of 'Device read failed' for a device deleted in Domoticz |

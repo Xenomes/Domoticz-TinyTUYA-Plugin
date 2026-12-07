@@ -106,12 +106,12 @@ for this numbering; do not "continue counting" into 3.3.10.
 ### CHANGELOG style
 
 The `Information` column in `CHANGELOG.md` is a one-line summary of at
-most **40 characters**. Keep it short and factual, e.g.
-`Led Strip #237: decode v2 colour frame` or
-`Log device removed once, skip polling`. Do not paste long
-explanations into the table: the detailed story belongs in
-`AGENTS.md` under *Recent Work*. The project owner explicitly asked
-for the 40-character limit; count the characters before committing.
+most **100 characters**. Keep it short and factual, e.g.
+`Led Strip #237: decode v2 6-byte colour frame on colour_data, write
+layout from reported value`. Do not paste long explanations into the
+table: the detailed story belongs in `AGENTS.md` under *Recent Work*.
+The project owner explicitly asked for the 100-character limit; count
+the characters before committing.
 
 ## Cloud usage counters
 
