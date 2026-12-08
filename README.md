@@ -64,6 +64,7 @@ The Tuya Cloud is primarily used for **initial device discovery, DPS mapping and
 - **Two 'credits' Custom Sensor devices** per hardware instance showing month-to-date API calls and Pulsar messages
 - **Extended logging**: every LAN and Pulsar message is logged with the device name, DP code and value; TinyTuya error codes are translated with a hint
 - **Realtime devices overview** at startup: which devices are covered by Pulsar, which are missing in Domoticz, and which are orphaned
+- **Ignore list** for Tuya device IDs: listed devices cost no API calls and get no units, polling or Pulsar processing
 
 ---
 
@@ -162,6 +163,11 @@ In the Domoticz hardware configuration, enter:
   - Used only to discover all devices
   - Found in Tuya IoT Platform:
     Cloud → Project → Devices → select any device
+
+- **Ignore device IDs**
+  - This is the **Address** field in the hardware dialog
+  - Comma, semicolon or space separated; case does not matter
+  - See *Ignored devices* below
 
 ### Important settings
 
@@ -346,6 +352,36 @@ On startup, the plugin checks which Domoticz devices for this hardware instance 
 ```
 
 The device is left in place so you can decide whether to delete it. If you see this for a device you still own, it usually means the physical sensor was re-paired and got a new Tuya device ID — delete the old one and let the plugin discover the new one.
+
+---
+
+## Ignored devices (optional)
+
+To keep a few Tuya devices out of the plugin entirely - above all so they stop costing cloud API calls -
+enter their device IDs in the **Address** field of the hardware configuration ("Ignore device IDs",
+comma separated). Comma, semicolon and whitespace all work as separators, and case does not matter, so a
+pasted list is fine.
+
+An ignored device is dropped from the device list immediately after it is loaded, before the first
+per-device cloud request. That means:
+
+- no `getproperties`, `getstatus` or `getdps` calls at startup, and no status reads in the poll loop;
+- no Domoticz units are created, and no LAN listener or Pulsar fast path runs for it;
+- commands and the Refresh button do nothing for it, and its Pulsar pushes are not logged.
+
+Only the single account-wide device-list call cannot be skipped, and Tuya still sends Pulsar messages;
+the message counter therefore keeps counting them, so the credits tile stays truthful about the account.
+
+Existing units of an ignored device are marked **inactive** (unused) but never deleted, so IDX, history
+and dzVents references survive:
+
+```
+[device=<id> name=<name> event="device ignored"] device ID is in the ignore list, marked inactive in Domoticz
+```
+
+Remove the ID from the field, press **Update** on the Hardware page and restart the plugin to stop
+ignoring it; then re-enable the units you want in Setup → Devices. The plugin does not re-enable them by
+itself, because it cannot know whether you still want the device.
 
 ---
 

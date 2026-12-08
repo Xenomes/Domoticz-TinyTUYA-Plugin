@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.0b" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.1" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.0b</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.1</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -65,6 +65,9 @@
                 Refresh button: device IDs listed in "Refresh button for device IDs" (comma separated) get an extra push button that reads just that device from the cloud right away, without waiting for the polling interval - e.g. for a dzVents script triggered when the device is seen talking to the cloud.
             </li>
             <li>
+                Ignore devices: device IDs listed in "Ignore device IDs" (comma separated) are dropped from the device list right after it is loaded, before any per-device cloud request. They cost no API calls, get no Domoticz units and are not polled, listened to or updated over Pulsar. Existing units of such a device are marked inactive (unused) but are not deleted; remove the ID from the list and restart the plugin to use the device again.
+            </li>
+            <li>
                 After setup, the plugin minimizes cloud usage and prefers local LAN communication.
             </li>
             <li>
@@ -113,6 +116,7 @@
             </options>
         </param>
         <param field="Mode5" label="Refresh button for device IDs" width="300px" default="" />
+        <param field="Address" label="Ignore device IDs (comma separated)" width="300px" default="" />
         <param field="Mode6" label="Debug" width="150px">
             <options>
                 <option label="None" value="0"  default="true" />
@@ -170,6 +174,14 @@ orphaned_devices = set()
 # them. Reported once with a clear "device removed" line instead of a
 # "Device read failed" error on every heartbeat.
 removed_in_domoticz = set()
+
+# Tuya device IDs the user asked the plugin to ignore completely, read once
+# per start from the "Ignore device IDs" hardware field (Parameters['Address']).
+# Ignored devices are dropped from the device list immediately after it is
+# loaded, i.e. before the first per-device cloud request, so they never cost
+# API calls and never get a Domoticz unit, a LAN listener or a processed
+# Pulsar push.
+ignored_devices = set()
 
 # --- Tuya Pulsar (realtime push) support -----------------------------------
 # Optional dependency: pip3 install tuya-connector-python --break-system-packages
@@ -235,7 +247,7 @@ def _device_name(dev_id):
     first (works even before Domoticz has created the device), then the
     Domoticz device's own Name (covers orphaned devices Tuya no longer
     reports), then falls back to the bare ID."""
-    for dev in devs:
+    for dev in globals().get('devs') or []:
         if dev.get('id') == dev_id:
             return dev.get('name', dev_id)
     try:
@@ -1054,6 +1066,17 @@ def _pulsar_on_message(msg):
         Log(event='pulsar', message=f"Pulsar message received but could not be parsed ({e}): {_format_value(msg, 200)}")
         return
 
+    # A device the user asked us to ignore must not even produce a log line
+    # per push, so check that before the general incoming-message log.
+    try:
+        early_dev_id = (data.get('bizData') or {}).get('devId') if 'bizData' in data else data.get('devId')
+    except Exception:
+        early_dev_id = None
+    if early_dev_id and str(early_dev_id).lower() in ignored_devices:
+        Debug(event='pulsar',
+              message=f"Pulsar: ignoring push for ignored device {_device_name(early_dev_id)} ({early_dev_id})")
+        return
+
     # Log every incoming Pulsar message at INFO level, before anything else
     # decides to ignore or process it
     _log_pulsar_message(data)
@@ -1817,6 +1840,8 @@ def _log_realtime_capable_devices():
             for existing_id in Devices:
                 if existing_id in orphaned_devices:
                     continue
+                if str(existing_id).lower() in ignored_devices:
+                    continue      # user asked us to leave this device alone
                 if existing_id not in tuya_ids:
                     try:
                         existing_name = Devices[existing_id].Units[1].Name
@@ -1874,10 +1899,10 @@ except ImportError:
 try:
     import tinytuya
 except ImportError as e:
-    # DomoticzEx is hier mogelijk nog niet beschikbaar, dus voorzichtig zijn
+    # DomoticzEx may not be available yet here, so keep this safe.
     raise ImportError(
-        "TinyTUYA plugin: 'tinytuya' module niet gevonden. "
-        "Installeer met: pip3 install tinytuya"
+        "TinyTUYA plugin: 'tinytuya' module not found. "
+        "Install it with: pip3 install tinytuya"
     ) from e
 
 # --- Local connection (LAN) -------------------------------------------------
@@ -2171,7 +2196,7 @@ class BasePlugin:
         Log(event="startup", message=f"TinyTUYA {Parameters['Version']} plugin started")
         Log(event="startup", message=f"TinyTuya Version: {tinytuya.version}")
 
-        global testdata, TuyaError, fulllocal
+        global testdata, TuyaError, fulllocal, ignored_devices
 
         if os.path.isfile(Parameters['HomeFolder'] + '/debug_devices.json'):
             testdata = True
@@ -2184,6 +2209,9 @@ class BasePlugin:
         else:
             testdata = False
             fulllocal = False
+
+        # Read the ignore list once per start, before the first device load
+        ignored_devices = _load_ignored_devices()
         # DomoticzEx.Heartbeat(2)
         _usage_load()
         threading.Thread(target=onHandleThread, args=(True, False), daemon=True).start()
@@ -2207,6 +2235,7 @@ class BasePlugin:
         global orphaned_devices
         orphaned_devices.clear()
         removed_in_domoticz.clear()
+        ignored_devices.clear()
         stop_pulsar_listener()
         stop_local_listeners()
 
@@ -2240,6 +2269,9 @@ class BasePlugin:
     def onCommand(self, DeviceID, Unit, Command, Level, Color):
         if DeviceID in orphaned_devices:
             Debug(event="command", message=f"Skipping command for orphaned device {DeviceID}")
+            return
+        if str(DeviceID).lower() in ignored_devices:
+            Debug(event="command", message=f"Skipping command for ignored device {DeviceID}")
             return
         # device for the DomoticzEx
         dev = Devices[DeviceID].Units[Unit]
@@ -2353,10 +2385,10 @@ class BasePlugin:
                     elif searchCode('Light', function):
                         switch = 'Light'
 
-                    # Check of de kleurwaarde v2-schaling gebruikt (s/v 0..1000).
-                    # Niet alleen op de DP-naam vertrouwen: de Smart Led Strip
-                    # rapporteert v2 op `colour_data` (issue #237). Devices met
-                    # een `control_data` DP gebruiken altijd de 0..1000 schaal.
+                    # Determine whether the colour value uses the v2 scale (s/v 0..1000).
+                    # Do not trust the DP name alone: the Smart Led Strip reports
+                    # v2 on `colour_data` (issue #237). Devices with a
+                    # `control_data` DP always use the 0..1000 scale.
                     use_v1000 = colour_data_layout_v2(DeviceID, function) or uses_control_data(function)
 
                     if Command == 'Off':
@@ -2375,23 +2407,23 @@ class BasePlugin:
                             SendCommandTuya(DeviceID, 'bright_value', Level)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                         elif searchCode('colour_data', function) or searchCode('colour_data_v2', function):
-                            # Geen aparte helderheids-DP: bij een RGB-strip is de
-                            # helderheid de 'v' van colour_data (issue #237). Behoud
-                            # de gekozen kleur en pas alleen de helderheid aan.
+                            # No separate brightness DP: on an RGB strip the
+                            # brightness is the 'v' of colour_data (issue #237).
+                            # Keep the chosen colour and change only the brightness.
                             v_scaled = int(Level * 10) if use_v1000 else round(Level * 2.55)
                             if uses_control_data(function) and len(Color) != 0 and Color.get('m') == 2:
-                                # Wit-tab van de color switch: witstand bewaren en
-                                # alleen de helderheid aanpassen (issue #237).
+                                # White tab of the color switch: keep the white
+                                # setting and change only the brightness (issue #237).
                                 t_dom = max(0, min(255, int(Color.get('t', 0) or 0)))
                                 t_tuya = round((255 - t_dom) * 1000 / 255)
                                 send_light_state(DeviceID, function, switch, 'white',
                                                  h=0, s=0, v=v_scaled,
                                                  bright=v_scaled, temperature=t_tuya)
                             else:
-                                # Rauwe kleur die het device zelf rapporteert.
-                                # Die is exact (geen RGB<->HSV afronding) en
-                                # wordt hergebruikt als de gekozen kleur gelijk
-                                # is, zodat alleen de helderheid verandert.
+                                # Raw colour as the device reports it itself.
+                                # That value is exact (no RGB<->HSV rounding) and
+                                # is reused when the chosen colour is the same, so
+                                # only the brightness changes.
                                 raw_cd = None
                                 for it in (result.get(DeviceID) or []):
                                     if it.get('code') in ('colour_data', 'colour_data_v2'):
@@ -2405,9 +2437,9 @@ class BasePlugin:
                                         h, s, _ = rgb_to_hsv_v2(int(Color['r']), int(Color['g']), int(Color['b']))
                                     else:
                                         h, s, _ = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
-                                    # Kleur ongewijzigd (alleen brightness)? Dan de
-                                    # exacte H/S van het device gebruiken in plaats
-                                    # van de terug-gerekende RGB-waarde (issue #237).
+                                    # Colour unchanged (brightness only)? Then use
+                                    # the exact H/S from the device instead of the
+                                    # RGB value converted back (issue #237).
                                     if _colour_hs_close(raw_hs, (h, s)):
                                         h, s = raw_hs
                                 if h is None:
@@ -2415,8 +2447,8 @@ class BasePlugin:
                                         h, s = raw_hs
                                     else:
                                         h, s = 0, (1000 if use_v1000 else 255)
-                                # Als er geen verzadiging is (wit/grijs) ook de
-                                # witte helderheid (B) van control_data zetten.
+                                # With no saturation (white/grey) also set the
+                                # white brightness (B) of control_data.
                                 bright = v_scaled if s == 0 else 0
                                 send_light_state(DeviceID, function, switch, 'colour',
                                                  h=h, s=s, v=v_scaled, bright=bright)
@@ -2424,9 +2456,9 @@ class BasePlugin:
                     elif (Command == 'Set Color' or Command == 'Set Level') and len(Color) != 0:
                         if Color['m'] == 2:
                             if uses_control_data(function):
-                                # RGB-strip zonder eigen wit/helderheids-DP
-                                # (issue #237): stuur de witte stand via
-                                # colour_data (s=0) en control_data (B/T).
+                                # RGB strip without its own white/brightness DP
+                                # (issue #237): send the white state via
+                                # colour_data (s=0) and control_data (B/T).
                                 v_white = int(max(0, min(100, int(Level))) * 10)
                                 t_dom = max(0, min(255, int(Color.get('t', 0) or 0)))
                                 t_tuya = round((255 - t_dom) * 1000 / 255)
@@ -2491,7 +2523,7 @@ class BasePlugin:
                         else:
                             switch = None
 
-                        # Bepaal of de kleurwaarde v2-schaling gebruikt (s/v 0..1000)
+                        # Determine whether the colour value uses the v2 scale (s/v 0..1000)
                         use_v1000 = colour_data_layout_v2(DeviceID, function)
 
                         if Color.get('m') == 2:
@@ -2534,7 +2566,7 @@ class BasePlugin:
                             mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
                             SendCommandTuya(DeviceID, switch, mode[int(Level / 10)])
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                # Multi-LED ondersteuning voor draw_tool (buiten Unit == 1 check)
+                # Multi-LED support for draw_tool (outside the Unit == 1 check)
                 if dev_type in ('light', 'fanlight', 'pirlight') and Unit >= 11:
                     if searchCode('draw_tool', function):
                         led_index = Unit - 11
@@ -2550,26 +2582,26 @@ class BasePlugin:
 
                         elif Command == 'On':
                             current_level = 100
-                            huidige_kleur = get_led_color(DeviceID, Unit)
+                            current_colour = get_led_color(DeviceID, Unit)
                             max_value = get_draw_tool_max_value(DeviceID)
                             white_type = detect_white_channel_type(DeviceID)
                             white = current_level if white_type == 'rgbw' else None
                             send_draw_tool_command(DeviceID, led_index,
-                                                huidige_kleur['r'],
-                                                huidige_kleur['g'],
-                                                huidige_kleur['b'],
+                                                current_colour['r'],
+                                                current_colour['g'],
+                                                current_colour['b'],
                                                 current_level, max_value, white)
                             UpdateDomoticz(DeviceID, Unit, current_level, 1, 0, source='command')
 
                         elif Command == 'Set Level':
-                            huidige_kleur = get_led_color(DeviceID, Unit)
+                            current_colour = get_led_color(DeviceID, Unit)
                             max_value = get_draw_tool_max_value(DeviceID)
                             white_type = detect_white_channel_type(DeviceID)
                             white = Level if white_type == 'rgbw' else None
                             send_draw_tool_command(DeviceID, led_index,
-                                                huidige_kleur['r'],
-                                                huidige_kleur['g'],
-                                                huidige_kleur['b'],
+                                                current_colour['r'],
+                                                current_colour['g'],
+                                                current_colour['b'],
                                                 Level, max_value, white)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
 
@@ -2587,8 +2619,8 @@ class BasePlugin:
                                                     Level, max_value, white)
                             UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
                             if Color['m'] == 3:
-                                kleur_string = f"{int(Color['r'])},{int(Color['g'])},{int(Color['b'])}"
-                                UpdateDomoticz(DeviceID, Unit, kleur_string, 1, 0, source='command')
+                                colour_string = f"{int(Color['r'])},{int(Color['g'])},{int(Color['b'])}"
+                                UpdateDomoticz(DeviceID, Unit, colour_string, 1, 0, source='command')
 
                 if dev_type == 'aromatherapy':
                     if Command == 'On' and Unit == 1:
@@ -3289,52 +3321,7 @@ class BasePlugin:
                         mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
                         SendCommandTuya(DeviceID, 'mode', mode[int(Level / 10)])
                         UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                    elif Command == 'Set Level' and Unit == 5:
-                        mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
-                        SendCommandTuya(DeviceID, 'work_mode', mode[int(Level / 10)])
-                        UpdateDomoticz(DeviceID, Unit, Level, 1, 0, source='command')
-                    elif Command == 'Set Color' and Unit == 6:
-                        colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
-                        if searchCode('colour_data', function):
-                            if searchCode('lightmode', function):
-                                for item in function:
-                                    if item['code'] == 'lightmode':
-                                        the_values = json.loads(item['values'])
-                                        modes = []
-                                        if item['type'] == 'Bitmap':
-                                            modes.extend(the_values.get('label', []))
-                                        else:
-                                            modes.extend(the_values.get('range', []))
-                                        steady = None
-                                        for cand in ('steady', 'static', 'normal', 'constant'):
-                                            for m in modes:
-                                                if str(m).lower() == cand:
-                                                    steady = m
-                                                    break
-                                            if steady:
-                                                break
-                                        if steady is None and len(modes) > 2:
-                                            steady = modes[2]
-                                        if steady is not None:
-                                            SendCommandTuya(DeviceID, 'lightmode', steady)
-                                        break
-                            if len(Color) > 0 and 'm' in Color:
-                                if Color['m'] == 2:
-                                    if searchCode('work_mode', function):
-                                        SendCommandTuya(DeviceID, 'work_mode', 'white')
-                                    colour_data_value = {"h": 0, "s": 0, "v": Level}
-                                elif Color['m'] == 3:
-                                    if searchCode('work_mode', function):
-                                        SendCommandTuya(DeviceID, 'work_mode', 'colour')
-                                    h, s, v = rgb_to_hsv(int(Color['r']), int(Color['g']), int(Color['b']))
-                                    colour_data_value = {"h": h, "s": s, "v": v}
-                                else:
-                                    colour_data_value = {"h": 0, "s": 0, "v": Level}
-                            else:
-                                colour_data_value = {"h": 0, "s": 0, "v": Level}
-                            SendCommandTuya(DeviceID, colour_code, colour_data_value)
-                            UpdateDomoticz(DeviceID, Unit, Color, 1, 0, source='command')
-                    dehumidifier_toggles = {9: 'child_lock', 10: 'anion', 11: 'filter_life', 13: 'runtime_total_reset'}
+                    dehumidifier_toggles = {9: 'child_lock', 10: 'anion', 11: 'filter_reset', 13: 'runtime_total_reset'}
                     if Unit in dehumidifier_toggles and Command in ('On', 'Off'):
                         code = dehumidifier_toggles[Unit]
                         on = (Command == 'On')
@@ -3617,11 +3604,20 @@ def _log_local_scan_results(localtuya, devs, label, elapsed=None, scan_error=Non
     # would not add up with the itemized list below it (which only covers
     # devices linked to this account), which is confusing.
     unmatched_entries = []
+    ignored_found = []
     for dev_id, dev_info in localtuya.items():
+        if str(dev_id).lower() in ignored_devices:
+            ignored_found.append(dev_id)
+            continue
         if dev_id not in matched_ids:
             ip = dev_info.get('ip', 'unknown IP')
             version = dev_info.get('version', 'unknown')
             unmatched_entries.append(f"{dev_id} at {ip} [protocol v{version}]")
+
+    # Ignored devices are still visible to a UDP scan, but the user asked the
+    # plugin to leave them alone, so they must not appear as "UNLINKED" (that
+    # message is for IDs the account does not know at all).
+    found_count -= len(ignored_found)
 
     if unmatched_entries:
         Log(event="ip-scan", message=f"{label} completed{duration_str}: found {found_count} device(s) on the local network ({len(found_entries)} linked to this account, {len(unmatched_entries)} not linked to this account)")
@@ -3646,22 +3642,25 @@ def _log_local_scan_results(localtuya, devs, label, elapsed=None, scan_error=Non
     if zigbee_skipped:
         Debug(event="ip-scan", message=f"{label}: {len(zigbee_skipped)} Zigbee device(s) correctly skipped (not reachable via local Tuya UDP scan): {', '.join(zigbee_skipped)}")
 
-    if found_count == 0 and not_found_entries and not found_entries:
+    if ignored_found:
+        Debug(event="ip-scan", message=f"{label}: {len(ignored_found)} ignored device(s) found locally and left alone: {', '.join(sorted(ignored_found))}")
+
+    if not localtuya and not_found_entries and not found_entries:
         Error(event="ip-scan", message=f"{label}: zero devices found on the local network at all. If this keeps happening for every scan, it usually points to a network-level problem rather than devices being offline: UDP ports 6666/6667/6668 blocked by a firewall on this host, Domoticz running in a Docker/VM network namespace that does not receive broadcast traffic, or this host being on a different subnet/VLAN than the Tuya devices.")
 
 def colour_data_layout_v2(dev_id, function):
-    """Bepaal of de kleurwaarde van dit device het v2-formaat gebruikt
-    (HHHH SSSS VVVV, s/v 0..1000) in plaats van het v1-formaat
+    """Determine whether this device's colour value uses the v2 format
+    (HHHH SSSS VVVV, s/v 0..1000) instead of the v1 format
     (RR GG BB HHHH SS VV, s/v 0..255).
 
-    De DP-naam is hierbij niet betrouwbaar: de Smart Led Strip (issue #237)
-    rapporteert het v2-formaat op het DP `colour_data`. We kijken daarom ook
-    naar de daadwerkelijk gerapporteerde waarde:
+    The DP name is not reliable here: the Smart Led Strip (issue #237)
+    reports the v2 format on the `colour_data` DP. We therefore also look at
+    the value that is actually reported:
       - 6 bytes hex            -> v2
       - 7 bytes hex            -> v1
-      - JSON met s/v > 255     -> v2
-    Als laatste vallen we terug op de schema-informatie (`colour_data_v2`,
-    of een bright_value met max >= 1000)."""
+      - JSON with s/v > 255    -> v2
+    As a last resort we fall back to the schema information
+    (`colour_data_v2`, or a bright_value with max >= 1000)."""
     if function:
         for item in function:
             if item.get('code') == 'colour_data_v2':
@@ -3709,9 +3708,9 @@ def colour_data_layout_v2(dev_id, function):
     return False
 
 def _colour_hs_from_raw(raw):
-    """Haal h en s uit een Tuya colour_data waarde (JSON of hex), zodat de
-    'v' aangepast kan worden zonder de gekozen kleur te verliezen.
-    Geeft (h, s) of None."""
+    """Extract h and s from a Tuya colour_data value (JSON or hex), so that
+    'v' can be changed without losing the chosen colour.
+    Returns (h, s) or None."""
     if isinstance(raw, dict):
         h = raw.get('h')
         s = raw.get('s')
@@ -3737,15 +3736,14 @@ def _colour_hs_from_raw(raw):
     return None
 
 def _colour_hs_close(a, b, hue_tolerance=3, sat_tolerance=12):
-    """True als twee (h, s)-paren dezelfde kleur voorstellen.
+    """True when two (h, s) pairs represent the same colour.
 
-    `decode_colour_data()` rekent H/S om naar RGB op volle helderheid; bij
-    het terugrekenen van RGB naar HSV gaat een paar eenheden saturatie
-    verloren (224/978 -> 224/976). Voor een brightness-only wijziging is
-    dat verschil onzichtbaar, maar het zorgt er wel voor dat de plugin een
-    net andere `colour_data`/`control_data` stuurt dan het device zelf
-    rapporteert. Met deze tolerantie kan de plugin de *rauwe* H/S van het
-    device hergebruiken zodat de payload exact hetzelfde blijft
+    `decode_colour_data()` converts H/S to RGB at full brightness; converting
+    RGB back to HSV loses a few units of saturation (224/978 -> 224/976).
+    For a brightness-only change that difference is invisible, but it does
+    make the plugin send a slightly different `colour_data`/`control_data`
+    than the device reports itself. This tolerance lets the plugin reuse the
+    *raw* H/S from the device so the payload stays exactly the same
     (issue #237)."""
     if a is None or b is None:
         return False
@@ -3757,12 +3755,12 @@ def _colour_hs_close(a, b, hue_tolerance=3, sat_tolerance=12):
     return abs(ah - bh) <= hue_tolerance and abs(as_ - bs) <= sat_tolerance
 
 def colour_data_brightness_pct(raw_cd):
-    """Haal de helderheid (v) uit een Tuya colour_data waarde en geef
-    die terug als percentage 0..100. Ondersteunt alle drie de vormen:
-      - cloud JSON-string:  '{"h":..,"s":..,"v":..}'
-      - lokale v1 hex:      RR GG BB 00 HHHH SS VV (7 bytes, V op byte 6)
-      - lokale v2 hex:      HHHH SSSS VVVV         (6 bytes, V op bytes 4-5)
-    Geeft None als de waarde niet te interpreteren is."""
+    """Extract the brightness (v) from a Tuya colour_data value and return it
+    as a percentage 0..100. Supports all three forms:
+      - cloud JSON string:  '{"h":..,"s":..,"v":..}'
+      - local v1 hex:       RR GG BB 00 HHHH SS VV (7 bytes, V on byte 6)
+      - local v2 hex:       HHHH SSSS VVVV         (6 bytes, V on bytes 4-5)
+    Returns None when the value cannot be interpreted."""
     if raw_cd is None:
         return None
     if isinstance(raw_cd, dict):
@@ -3792,16 +3790,16 @@ def colour_data_brightness_pct(raw_cd):
     return None
 
 def control_data_payload(h=0, s=0, v=0, bright=0, temperature=0, change_mode=0):
-    """Bouw de payload voor het Tuya `control_data` DP (DP 28).
+    """Build the payload for the Tuya `control_data` DP (DP 28).
 
-    Formaat (Tuya Generic Light Bulb Template, "Adjustment"):
+    Format (Tuya Generic Light Bulb Template, "Adjustment"):
         0      change mode (0 = direct, 1 = gradient)
         1111   H, 0-360
         2222   S, 0-1000
         3333   V, 0-1000
-        4444   B (wit-helderheid), 0-1000
-        5555   T (kleurtemperatuur), 0-1000
-    Alles hexadecimaal, 21 tekens totaal, bijvoorbeeld
+        4444   B (white brightness), 0-1000
+        5555   T (colour temperature), 0-1000
+    All hexadecimal, 21 characters in total, for example
     `011112222333344445555`."""
     def _clamp(value, maximum):
         try:
@@ -3818,13 +3816,13 @@ def control_data_payload(h=0, s=0, v=0, bright=0, temperature=0, change_mode=0):
     )
 
 def uses_control_data(function):
-    """True voor lampen die kleur/helderheid via `control_data` verwachten.
+    """True for lamps that expect colour/brightness via `control_data`.
 
-    De Smart Led Strip uit issue #237 rapporteert `colour_data` wel, maar
-    past een `colour_data`-commando niet toe. Deze firmware heeft geen
-    `bright_value`/`bright_value_v2`; de echte aansturing loopt via
-    `control_data`. Alleen voor die devices sturen we `control_data` mee,
-    zodat lampen met een eigen helderheids-DP hun bestaande pad houden."""
+    The Smart Led Strip from issue #237 does report `colour_data`, but does
+    not apply a `colour_data` command. This firmware has no
+    `bright_value`/`bright_value_v2`; the actual control runs via
+    `control_data`. We only send `control_data` for those devices, so lamps
+    with their own brightness DP keep their existing path."""
     if not function:
         return False
     if not searchCode('control_data', function):
@@ -3835,30 +3833,30 @@ def uses_control_data(function):
 
 def send_light_state(dev_id, function, switch, work_mode, h, s, v,
                      bright=0, temperature=0):
-    """Stuur kleur/helderheid naar een lamp.
+    """Send colour/brightness to a lamp.
 
-    `colour_data` wordt altijd meegestuurd: dat is ook de bron waaruit de
-    plugin de helderheid terugleest. Voor devices met een `control_data`
-    DP en zonder eigen helderheids-DP (de Smart Led Strip uit issue #237)
-    gaat dezelfde status daarna ook via `control_data`, omdat die firmware
-    een `colour_data`-commando wel rapporteert maar niet toepast.
-    `v`, `bright` en `temperature` staan in de 0-1000 schaal van het DP."""
+    `colour_data` is always sent: that is also the source from which the
+    plugin reads the brightness back. For devices with a `control_data` DP
+    and no brightness DP of their own (the Smart Led Strip from issue #237)
+    the same state then also goes via `control_data`, because that firmware
+    reports a `colour_data` command but does not apply it.
+    `v`, `bright` and `temperature` use the DP's 0-1000 scale."""
     colour_code = 'colour_data_v2' if searchCode('colour_data_v2', function) else 'colour_data'
 
     if uses_control_data(function):
-        # Alles in één 'DP instruction' versturen: deze firmware past kleur
-        # alleen toe als schakelaar, werkmodus en kleur samen aankomen, en
-        # dit voorkomt meerdere losse TCP-verbindingen voor één kleurkeuze.
+        # Send everything in one 'DP instruction': this firmware only applies
+        # a colour when switch, work mode and colour arrive together, and this
+        # avoids several separate TCP connections for one colour choice.
         commands = []
         if switch:
             commands.append((switch, True))
         if work_mode and searchCode('work_mode', function):
             commands.append(('work_mode', work_mode))
 
-        # `colour_data` en `control_data` uit exact dezelfde h/s/v opbouwen.
-        # Zo kan de logregel bewijzen dat beide DP's dezelfde kleur dragen en
-        # kan een brightness-wijziging de door het device gerapporteerde
-        # waarde byte-voor-byte reproduceren (issue #237).
+        # Build `colour_data` and `control_data` from exactly the same h/s/v.
+        # That way the log line can prove both DPs carry the same colour, and
+        # a brightness-only change can reproduce the value the device reported
+        # itself byte for byte (issue #237).
         packed_colour = None
         if searchCode(colour_code, function):
             packed_colour = _pack_colour_value(dev_id, function, h, s, v)[0]
@@ -3972,6 +3970,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                     raise Exception(f'No device data returned from Tuya cloud: {last_error}')
 
                 Log(event="cloud-init", message=f'Successfully fetched {len(devs)} device(s) from Tuya cloud')
+                devs = _drop_ignored_devices(devs)
                 for dev in devs:
                     Log(event="cloud-init", message=f"  - Device: {dev.get('name', 'Unknown')} (ID: {dev.get('id', 'Unknown')})")
 
@@ -4015,6 +4014,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                     raw = json.load(dFile)
 
                 devs = raw.get('result', [])
+                devs = _drop_ignored_devices(devs)
                 Debug(event='debug', message=f"Loading {len(devs)} devices from tuya-raw.json")
 
                 with open(Parameters['HomeFolder'] + '/snapshot.json') as eFile:
@@ -4101,6 +4101,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                 # Devices
                 with open(Parameters['HomeFolder'] + '/debug_devices.json') as dFile:
                     devs = json.load(dFile)
+                devs = _drop_ignored_devices(devs)
 
                 # Functies / status
                 properties = {}
@@ -4401,7 +4402,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         # elif not (searchCode('switch_led', StatusProperties) or searchCode('led_switch', StatusProperties)):
                         #     deleteDevice(dev_id,1)
 
-                    # Multi-LED ondersteuning voor draw_tool (4Lights)
+                    # Multi-LED support for draw_tool (4Lights)
                     if searchCode('led_number_set', StatusProperties):
                         led_count = StatusDeviceTuya('led_number_set')
                         white_type = detect_white_channel_type(dev_id)
@@ -4723,7 +4724,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                     the_values = json.loads(item['values'])
                                     mode_list = []
 
-                                    # Bepaal de off/standby modus
+                                    # Determine the off/standby mode
                                     if item['type'] == 'Bitmap':
                                         mode_list.extend(the_values['label'])
                                     else:
@@ -5169,7 +5170,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Siren Duration)", DeviceID=dev['id'], Unit=13, Type=242, Subtype=1, Options=options, Image=21, Used=1).Create()
 
                     if dev_type == 'camera':
-                        # Unit 1: OSD (tijdstempel in beeld)
+                        # Unit 1: OSD (on-screen timestamp)
                         if createDevice(dev_id, 1) and searchCode('basic_osd', StatusProperties):
                             Log(event='create', message='Create device Camera (OSD)')
                             DomoticzEx.Unit(Name=f"{dev['name']} (OSD)", DeviceID=dev_id, Unit=1,
@@ -5178,11 +5179,11 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         if createDevice(dev_id, 2) and searchCode('floodlight_switch', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Floodlight)", DeviceID=dev_id, Unit=2,
                                             Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        # Unit 3: motion_switch (instelling: detectie aan/uit)
+                        # Unit 3: motion_switch (setting: detection on/off)
                         if createDevice(dev_id, 3) and searchCode('motion_switch', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Motion detect)", DeviceID=dev_id, Unit=3,
                                             Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        # Unit 4: basic_flip (beeld 180° draaien)
+                        # Unit 4: basic_flip (rotate image 180°)
                         if createDevice(dev_id, 4) and searchCode('basic_flip', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Flip)", DeviceID=dev_id, Unit=4,
                                             Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
@@ -5190,7 +5191,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         if createDevice(dev_id, 5) and searchCode('decibel_switch', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Decibel)", DeviceID=dev_id, Unit=5,
                                             Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        # Unit 6: basic_private (privacymodus)
+                        # Unit 6: basic_private (privacy mode)
                         if createDevice(dev_id, 6) and searchCode('basic_private', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Private)", DeviceID=dev_id, Unit=6,
                                             Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
@@ -6041,7 +6042,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Temperature + Humidity)", DeviceID=dev_id, Unit=8, Type=82, Subtype=5, Used=1).Create()
                         if createDevice(dev_id, 9) and searchCode('child_lock', FunctionProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Child lock)", DeviceID=dev_id, Unit=9, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        if createDevice(dev_id, 10) and searchCode('switch', FunctionProperties):
+                        if createDevice(dev_id, 10) and (searchCode('anion', FunctionProperties) or searchCode('anion', StatusProperties)):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Anion)", DeviceID=dev_id, Unit=10, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
                         if createDevice(dev_id, 11) and searchCode('filter_reset', FunctionProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Filter reset)", DeviceID=dev_id, Unit=11, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
@@ -6798,11 +6799,10 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             color_dict = None
                             dimtuya = 100
 
-                            # RGB-strip zonder eigen wit-DP (issue #237): ook in
-                            # 'white'-modus is `colour_data` de enige echte
-                            # kleurbron, dus decodeer die altijd. Sommige
-                            # firmware meldt namelijk 'white' terwijl er wel
-                            # een kleur actief is.
+                            # RGB strip without its own white DP (issue #237):
+                            # even in 'white' mode `colour_data` is the only real
+                            # colour source, so always decode it. Some firmware
+                            # reports 'white' while a colour is actually active.
                             rgb_only = (
                                 not searchCode('temp_value', StatusProperties)
                                 and not searchCode('temp_value_v2', StatusProperties)
@@ -6845,7 +6845,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                     dimtuya = brightness_to_pct(StatusProperties, 'bright_value', int(StatusDeviceTuya('bright_value')))
 
                             else:
-                                # scene / music / onbekend: alleen helderheid, geen kleur
+                                # scene / music / unknown: brightness only, no colour
                                 if searchCode('bright_value_v2', StatusProperties):
                                     dimtuya = brightness_to_pct(StatusProperties, 'bright_value_v2', int(StatusDeviceTuya('bright_value_v2')))
                                 elif searchCode('bright_value', StatusProperties):
@@ -6854,8 +6854,9 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             if (not searchCode('bright_value', StatusProperties)
                                     and not searchCode('bright_value_v2', StatusProperties)
                                     and (searchCode('colour_data', StatusProperties) or searchCode('colour_data_v2', StatusProperties))):
-                                # Geen eigen helderheids-DP: de helderheid is de 'v'
-                                # van colour_data, ook in white/scene mode (issue #237).
+                                # No brightness DP of its own: the brightness is
+                                # the 'v' of colour_data, also in white/scene mode
+                                # (issue #237).
                                 raw_cd_bright = StatusDeviceTuya('colour_data')
                                 if raw_cd_bright is None:
                                     raw_cd_bright = StatusDeviceTuya('colour_data_v2')
@@ -7540,21 +7541,15 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             update_select_device('fan_speed_enum', 3)
                             update_select_device('mode', 4)
                             update_value_device('fault', 5)
-                            if searchCode('colour_data', StatusProperties):
-                                cdata = decode_colour_data(StatusDeviceTuya('colour_data'))
-                                if cdata is not None:
-                                    svalue = json.dumps(cdata)
-                                    if str(Devices[dev_id].Units[6].sValue) != svalue:
-                                        UpdateDomoticz(dev_id, 6, svalue, 1, 0)
-                            update_value_device('temp_indoor', 7)
-                            update_nvalue_device('humidity_indoor', 8)
-                            update_dualvalue_device('temp_indoor', 'humidity_indoor', 9)
-                            update_bool_device('child_lock', 10)
-                            update_bool_device('anion', 11)
-                            update_bool_device('filter_reset', 12)
-                            update_value_device('filter_life', 13)
-                            update_bool_device('runtime_total_reset', 14)
-                            update_value_device('type_of_equipment', 15)
+                            update_value_device('temp_indoor', 6)
+                            update_nvalue_device('humidity_indoor', 7)
+                            update_dualvalue_device('temp_indoor', 'humidity_indoor', 8)
+                            update_bool_device('child_lock', 9)
+                            update_bool_device('anion', 10)
+                            update_bool_device('filter_reset', 11)
+                            update_value_device('filter_life', 12)
+                            update_bool_device('runtime_total_reset', 13)
+                            update_value_device('type_of_equipment', 14)
 
                         if dev_type == 'vacuum':
                             # Support both old and new naming conventions (e.g., Redkey R10)
@@ -7652,6 +7647,18 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
             for existing_id in list(Devices):
                 if existing_id == USAGE_DEVICE_ID:
                     continue          # plugin's own credits device
+                if str(existing_id).lower() in ignored_devices:
+                    # Still in Domoticz, but its ID is in the user's ignore
+                    # list: mark its units inactive once, with its own log
+                    # line, and leave the device in place.
+                    if existing_id not in orphaned_devices:
+                        try:
+                            existing_name = Devices[existing_id].Units[1].Name
+                        except Exception:
+                            existing_name = existing_id
+                        orphaned_devices.add(existing_id)
+                        _mark_ignored_device_inactive(existing_id, existing_name)
+                    continue
                 if existing_id in tuya_ids:
                     continue
                 if existing_id in orphaned_devices:
@@ -7905,18 +7912,18 @@ def StatusDeviceTuya(Function):
     return valueT
 
 def _resolve_command(function, command_name, status):
-    """Zoek de echte DP-code en pas de schaling toe, zonder te versturen.
+    """Find the real DP code and apply the scaling, without sending anything.
 
-    Gedeeld door `SendCommandTuya()` en `SendCommandsTuya()` zodat losse en
-    gebundelde commando's exact dezelfde waarde naar het device sturen.
-    Geeft (actual_function_name, actual_status)."""
+    Shared by `SendCommandTuya()` and `SendCommandsTuya()` so single and
+    bundled commands send exactly the same value to the device.
+    Returns (actual_function_name, actual_status)."""
     if isinstance(command_name, list):
         command_name = command_name[0] if command_name else ''
 
     actual_function_name = command_name
     actual_status = status
 
-    # Zoek juiste code
+    # Find the matching code
     for item in function:
         code = item.get('code', '')
         if command_name == code:
@@ -7929,7 +7936,7 @@ def _resolve_command(function, command_name, status):
                 actual_function_name = code
                 break
 
-    # Schaling (brightness, temp, numeric)
+    # Scaling (brightness, temp, numeric)
     if any(x in command_name for x in ['bright_value', 'bright_value_v2', 'bright_value_1', 'bright_value_2', 'laser_bright']):
         actual_status = pct_to_brightness(function, actual_function_name, status)
     elif any(x in command_name for x in ['temp_value', 'temp_value_v2']):
@@ -7940,19 +7947,19 @@ def _resolve_command(function, command_name, status):
     return actual_function_name, actual_status
 
 def _pack_colour_value(dev_id, function, h, s, v):
-    """Zet h/s/v om naar het hex-formaat dat het device voor `colour_data`
-    verwacht. Kiest v1 (RR GG BB HHHH SS VV) of v2 (HHHH SSSS VVVV) op
-    basis van wat het device rapporteert, niet op de DP-naam (issue #237).
+    """Convert h/s/v to the hex format the device expects for `colour_data`.
+    Chooses v1 (RR GG BB HHHH SS VV) or v2 (HHHH SSSS VVVV) based on what the
+    device reports, not on the DP name (issue #237).
 
-    Geeft (hex_value, v2_layout, r, g, b)."""
+    Returns (hex_value, v2_layout, r, g, b)."""
     h = int(h)
     s = int(s)
     v = int(v)
 
-    # Als de aangeleverde s/v al in de 0..1000 schaal staan is het device
-    # sowieso v2, ook als `result` nog leeg is. Devices die hun kleur via
-    # `control_data` krijgen (issue #237) zijn altijd v2, ook bij een lage
-    # helderheid waarbij s/v toevallig onder 255 blijven.
+    # If the supplied s/v are already on the 0..1000 scale the device is v2
+    # anyway, even when `result` is still empty. Devices that receive their
+    # colour via `control_data` (issue #237) are always v2, even at a low
+    # brightness where s/v happen to stay below 255.
     source_v2 = s > 255 or v > 255
     v2_layout = (colour_data_layout_v2(dev_id, function)
                  or uses_control_data(function)
@@ -7977,12 +7984,12 @@ def _pack_colour_value(dev_id, function, h, s, v):
     return hex_value, v2_layout, r, g, b
 
 def _merge_commands_into_result(dev_id, prepared):
-    """Werk de statuscache bij met wat er zojuist verstuurd is.
+    """Update the status cache with what was just sent.
 
-    Zonder dit kan een poll die door rate-limiting de oude `result[dev_id]`
-    teruggeeft de zojuist gezette kleur/helderheid meteen overschrijven
-    (hetzelfde probleem dat `_merge_pulsar_into_result()` voor Pulsar
-    oplost). Alleen codes die het device al rapporteert worden bijgewerkt.
+    Without this, a poll that returns the old `result[dev_id]` because of
+    rate limiting can immediately overwrite the colour/brightness that was
+    just set (the same problem `_merge_pulsar_into_result()` solves for
+    Pulsar). Only codes the device already reports are updated.
     """
     held = result.get(dev_id)
     if not isinstance(held, list):
@@ -7994,19 +8001,19 @@ def _merge_commands_into_result(dev_id, prepared):
             item['value'] = values[code]
 
 def SendCommandsTuya(ID, commands):
-    """Stuur meerdere DP's in één 'DP instruction' naar een device.
+    """Send several DPs to a device in one 'DP instruction'.
 
-    Sommige firmware past kleur pas toe als schakelaar, werkmodus en kleur
-    in hetzelfde commando aankomen. Bovendien voorkomt dit dat er voor elk
-    DP een aparte TCP-verbinding wordt geopend. Wordt gebruikt voor lampen
-    met een `control_data` DP (issue #237).
+    Some firmware only applies a colour when switch, work mode and colour
+    arrive in the same command. It also avoids opening a separate TCP
+    connection for every DP. Used for lamps with a `control_data` DP
+    (issue #237).
 
-    `commands` is een lijst van (code, waarde)-tuples. De waarde wordt op
-    dezelfde manier geschaald als in `SendCommandTuya()`."""
+    `commands` is a list of (code, value) tuples. The value is scaled the
+    same way as in `SendCommandTuya()`."""
     sendfunction = properties[ID]['functions']
     resolved = [_resolve_command(sendfunction, name, value) for name, value in commands]
 
-    # Kleurwaarden omzetten naar het platte hex-formaat dat het device kent.
+    # Convert colour values to the flat hex format the device knows.
     prepared = []
     for name, value in resolved:
         if name in ('colour_data', 'colour_data_v2') and isinstance(value, dict) and 'h' in value:
@@ -8031,7 +8038,7 @@ def SendCommandsTuya(ID, commands):
 
         if missing:
             Error(device=ID, event='command',
-                  message=f"Geen dp_id voor {', '.join(missing)}; commando niet verstuurd ({dev_name})")
+                  message=f"No dp_id for {', '.join(missing)}; command not sent ({dev_name})")
             return
 
         def _do_send():
@@ -8052,8 +8059,8 @@ def SendCommandsTuya(ID, commands):
                     d.set_socketPersistent(False)
 
                 if device_version == 3.1:
-                    # v3.1 stuurt fire-and-forget: er is geen antwoord om op
-                    # te wachten, dus een lege return is hier normaal.
+                    # v3.1 sends fire-and-forget: there is no reply to wait
+                    # for, so an empty return is normal here.
                     d.set_multiple_values(dps, nowait=True)
                 else:
                     result = d.set_multiple_values(dps)
@@ -8090,8 +8097,8 @@ def SendCommandTuya(ID, CommandName, Status):
 
     Debug(event='command', message=f"SendCommand: {ID} | {actual_function_name} = {actual_status}")
 
-    # Kleur gaat als platte hex naar het device en naar de cloud, niet als
-    # {'h','s','v'}-dict (issue #237).
+    # Colour goes to the device and to the cloud as flat hex, not as a
+    # {'h','s','v'} dict (issue #237).
     preview_status = actual_status
     if (actual_function_name in ('colour_data', 'colour_data_v2')
             and isinstance(actual_status, dict) and 'h' in actual_status):
@@ -8114,9 +8121,9 @@ def SendCommandTuya(ID, CommandName, Status):
 
         # start background thread to avoid blocking Domoticz main loop
         def _do_send():
-            # `cloud_status` is de waarde zoals die naar het device en naar de
-            # cloud-fallback gaat. Voor kleur is dat het platte hex-formaat,
-            # niet de {'h','s','v'}-dict (issue #237).
+            # `cloud_status` is the value as it goes to the device and to the
+            # cloud fallback. For colour that is the flat hex format, not the
+            # {'h','s','v'} dict (issue #237).
             cloud_status = preview_status
             try:
                 dp_id = dps_map[ID]['by_code'].get(actual_function_name)
@@ -8157,17 +8164,17 @@ def SendCommandTuya(ID, CommandName, Status):
                         d.set_status(actual_status, int(dp_id))
                 elif (actual_function_name in ('colour_data', 'colour_data_v2')
                         and isinstance(actual_status, dict) and 'h' in actual_status):
-                    # Bepaal het formaat op basis van wat het device zelf
-                    # rapporteert, niet op de DP-naam: de Smart Led Strip
-                    # (issue #237) gebruikt het v2-formaat op `colour_data`.
+                    # Determine the format from what the device reports
+                    # itself, not from the DP name: the Smart Led Strip
+                    # (issue #237) uses the v2 format on `colour_data`.
                     hex_colour, v2_layout, r, g, b = _pack_colour_value(
                         ID, sendfunction,
                         actual_status.get('h', 0),
                         actual_status.get('s', 0),
                         actual_status.get('v', 0))
 
-                    # De cloud-fallback hieronder verwacht dezelfde platte
-                    # waarde die het device kent, geen {'h','s','v'}-dict.
+                    # The cloud fallback below expects the same flat value
+                    # the device knows, not a {'h','s','v'} dict.
                     cloud_status = hex_colour
 
                     if hasattr(d, 'set_colour'):
@@ -8407,8 +8414,8 @@ def decode_colour_data(raw):
             return None
         if len(data) == 7:
             # v1: RR GG BB HHHH SS VV
-            #   bytes 0-2: R, G, B (de dim-versie, alleen voor het geval
-            #              de lamp geen h/s/v meestuurt)
+            #   bytes 0-2: R, G, B (the dimmed version, only in case
+            #              the lamp does not send h/s/v at all)
             #   bytes 3-4: h (16-bit big-endian)
             #   byte 5:    s
             #   byte 6:    v
@@ -8418,10 +8425,10 @@ def decode_colour_data(raw):
             return _hsv_to_domoticz(h, s, v)
         if len(data) == 6:
             # v2: HHHH SSSS VVVV (big-endian)
-            # Sommige devices rapporteren dit formaat op het DP `colour_data`
-            # (dus niet `colour_data_v2`), bijvoorbeeld de Smart Led Strip
-            # (product_id htv ilqbp8xfctgke, issue #237). Daarom op byte-lengte
-            # decoderen, niet op de DP-naam.
+            # Some devices report this format on the DP `colour_data`
+            # (so not `colour_data_v2`), for example the Smart Led Strip
+            # (product_id htvilqbp8xfctgke, issue #237). Therefore decode by
+            # byte length, not by the DP name.
             h = int.from_bytes(data[0:2], 'big')
             s = int.from_bytes(data[2:4], 'big')
             v = int.from_bytes(data[4:6], 'big')
@@ -8435,15 +8442,15 @@ def decode_colour_data(raw):
 
 def _hsv_to_domoticz(h, s, v):
     """v1 uses s/v 0..255, v2 uses s/v 0..1000 -- pick the scale from the value.
-    v (helderness) wordt NIET in de RGB verwerkt: Domoticz heeft daar een
-    aparte slider voor. Anders wordt de kleur-tile onnodig donker."""
+    v (brightness) is NOT folded into the RGB: Domoticz has a separate slider
+    for it. Otherwise the colour tile would be needlessly dark."""
     if h is None or s is None or v is None:
         return None
     h, s = int(h), int(s)
     if s > 255:
-        r, g, b = hsv_to_rgb_v2(h, s, 1000)     # volle v2 helderheid
+        r, g, b = hsv_to_rgb_v2(h, s, 1000)     # full v2 brightness
     else:
-        r, g, b = hsv_to_rgb(h, s, 255)         # volle v1 helderheid
+        r, g, b = hsv_to_rgb(h, s, 255)         # full v1 brightness
     return {'m': 3, 'r': r, 'g': g, 'b': b, 't': 0, 'cw': 0, 'ww': 0}
 
 def find_steady_lightmode(function):
@@ -8969,13 +8976,59 @@ def _skip_removed_in_domoticz(dev_id):
                     "again" + hint)
     return True
 
-def _mark_orphaned_device_inactive(dev_id, dev_name):
-    """A device exists in Domoticz for this hardware instance but Tuya no
-    longer reports it (removed from the app, re-paired with a new ID, or
-    factory reset). Mark every unit of the device as Unused so Domoticz
-    stops showing it as active, and stop trying to update it from any
-    source. The device is left in place (not deleted) so the user can
-    decide whether to remove it manually."""
+def _split_ignored_devices(raw):
+    """Split the ignore list into a set of lower-cased device IDs.
+
+    Comma, semicolon and whitespace all work as separators, so a user can
+    paste IDs from the Tuya IoT platform with or without spaces, or put one
+    ID per line."""
+    return {part.lower()
+            for part in re.split(r'[,;\s]+', (raw or '').strip())
+            if part}
+
+def _load_ignored_devices():
+    """Read the Tuya device IDs the user asked the plugin to ignore.
+
+    The ignore list lives in the hardware "Address" field: the plugin's six
+    Mode fields are all taken (region, search ID, poll interval, rescan
+    interval, refresh buttons, debug) and this Domoticz version only stores
+    Mode1..Mode6 for plugin hardware. `Address` is unused by the plugin, is
+    saved with the hardware row and is passed in as Parameters['Address'].
+    """
+    ids = _split_ignored_devices(Parameters.get('Address'))
+    if ids:
+        Log(event="ignore",
+            message=f"{len(ids)} Tuya device ID(s) ignored on request: {', '.join(sorted(ids))}")
+    return ids
+
+def _drop_ignored_devices(devs):
+    """Remove ignored device IDs from a freshly loaded device list.
+
+    This runs immediately after the list is loaded (cloud, tuya-raw.json or
+    testdata) and before any per-device getproperties/getstatus/getdps call,
+    so an ignored device never costs an API call and never gets a Domoticz
+    unit, a LAN listener or Pulsar handling.
+    """
+    if not ignored_devices or not devs:
+        return devs
+    kept = []
+    dropped = []
+    for dev in devs:
+        dev_id = str(dev.get('id') or '').lower()
+        if dev_id in ignored_devices:
+            dropped.append(dev_id)
+        else:
+            kept.append(dev)
+    if dropped:
+        Log(event="ignore",
+            message=f"ignoring {len(dropped)} device(s) from the ignore list: {', '.join(sorted(dropped))}")
+    return kept
+
+def _mark_units_inactive(dev_id, dev_name, event, reason):
+    """Set Used=0 on every unit of a device and persist it to the database.
+
+    The device is left in place (never deleted) so the user decides whether
+    to remove it manually; its IDX, history and scripts keep working."""
     try:
         if dev_id not in Devices:
             return
@@ -8993,14 +9046,33 @@ def _mark_orphaned_device_inactive(dev_id, dev_name):
             unit.Update(Log=False, UpdateProperties=True)
             marked.append(str(unit_no))
         if marked:
-            Log(device=dev_id, name=dev_name, event="device removed",
-                message=f"no longer reported by Tuya, marked inactive in Domoticz (units: {', '.join(marked)})")
+            Log(device=dev_id, name=dev_name, event=event,
+                message=f"{reason} (units: {', '.join(marked)})")
         else:
-            Debug(device=dev_id, name=dev_name, event="device removed",
-                  message="already inactive in Domoticz, nothing to do")
+            Debug(device=dev_id, name=dev_name, event=event,
+                  message=f"{reason}: already inactive in Domoticz, nothing to do")
     except Exception as e:
-        Error(device=dev_id, name=dev_name, event="device removed",
+        Error(device=dev_id, name=dev_name, event=event,
               message=f"could not mark device inactive: {e}")
+
+def _mark_orphaned_device_inactive(dev_id, dev_name):
+    """A device exists in Domoticz for this hardware instance but Tuya no
+    longer reports it (removed from the app, re-paired with a new ID, or
+    factory reset). Mark every unit of the device as Unused so Domoticz
+    stops showing it as active, and stop trying to update it from any
+    source. The device is left in place (not deleted) so the user can
+    decide whether to remove it manually."""
+    _mark_units_inactive(dev_id, dev_name, "device removed",
+                         "no longer reported by Tuya, marked inactive in Domoticz")
+
+def _mark_ignored_device_inactive(dev_id, dev_name):
+    """A device still exists in Domoticz but its ID is in the user's ignore
+    list. Mark every unit as Unused (not deleted) so it stops being shown as
+    an active sensor, with a dedicated log line so the user recognises their
+    own ignore entry instead of an orphan report."""
+    _mark_units_inactive(dev_id, dev_name, "device ignored",
+                         "device ID is in the ignore list, marked inactive in Domoticz")
+
 
 def UpdateDevice():
     templates = [
@@ -9091,6 +9163,9 @@ def CreateRefreshUnits():
 def RefreshDevice(DeviceID):
     if DeviceID in orphaned_devices:
         Debug(event="refresh", message=f"Skipping refresh for orphaned device {DeviceID}")
+        return
+    if str(DeviceID).lower() in ignored_devices:
+        Debug(event="refresh", message=f"Skipping refresh for ignored device {DeviceID}")
         return
     # The normal update path for one device only: 2 API calls instead of 2 per device, and the
     # regular polling clock (last_update) stays where it was

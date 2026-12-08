@@ -83,6 +83,10 @@ to the hardware instance. Two kinds of keys are used:
   the camera's `movement_detect_pic` DP, used to deduplicate motion
   events between the Pulsar fast path and the regular poll loop.
 
+Hardware-level settings arrive in `Parameters`, not in the configuration
+store. All six `Mode` fields are used, so the device ignore list lives in
+`Parameters['Address']` (see *Ignored devices*).
+
 Do **not** add files. The plugin must remain self-contained and must
 not create anything outside Domoticz's own plugin directory.
 
@@ -453,6 +457,54 @@ with a new ID, or factory reset).
   re-enable them manually. This is intentional — we cannot safely guess
   whether the user wants the old device back.
 
+## Ignored devices
+
+Purpose: let a user exclude a few Tuya device IDs from the plugin
+entirely, above all so they stop costing cloud API calls.
+
+- **Storage:** the hardware **Address** field, exposed in the XML header
+  as `<param field="Address" label="Ignore device IDs (comma separated)">`
+  and read as `Parameters['Address']`. The six `Mode` fields are all
+  taken (region, search ID, poll interval, rescan interval, refresh
+  buttons, debug) and this Domoticz build (2026.4 / build 18468) does not
+  persist custom `<param>` fields in `Hardware.Settings` — its plugin
+  save path (`www/app/hardware/Hardware.js`) only sends username,
+  password, address, port, serialport, Mode1-6 and `extra` (the manifest
+  key). `Address` is unused by this plugin and is a free-text field.
+  `SerialPort` is not an option: the UI renders it as a serial-port
+  dropdown.
+- **Parsing:** `_split_ignored_devices(raw)` splits on comma, semicolon
+  **and** whitespace and lower-cases every ID, so a pasted list,
+  one-per-line or `a,b;c` all work. All comparisons use `.lower()`.
+- **Loading:** `_load_ignored_devices()` runs once in `onStart()`, before
+  the first device load, and logs one `event="ignore"` line.
+- **Filtering:** `_drop_ignored_devices(devs)` is called at all three load
+  points — cloud (right after `Successfully fetched N device(s)`),
+  `tuya-raw.json`, and the testdata `debug_devices.json` — **before** the
+  per-device `getproperties()` / `getstatus()` / `getdps()` calls. That
+  is what actually saves API budget; the account-wide `getdevices()` and
+  incoming Pulsar messages cannot be suppressed by the plugin.
+- **Units are kept, not deleted.** The orphan scan sees the ID in
+  `Devices` but not in `devs`, so it checks `ignored_devices` **first**
+  and calls `_mark_ignored_device_inactive()` (event `device ignored`)
+  instead of the "device removed" path. Units get `Used=0` via
+  `_mark_units_inactive()` (`UpdateProperties=True`), so IDX, history and
+  dzVents references survive. Removing the ID from the field and
+  restarting the plugin re-creates/enables nothing by itself; the user
+  re-enables the units in Setup → Devices.
+- **Guard points:** `_pulsar_on_message()` returns before the incoming
+  message is logged (no per-push log spam), `onCommand()` and
+  `RefreshDevice()` return early, `_log_local_scan_results()` excludes the
+  ID from the `UNLINKED` list (counted separately at Debug level), and
+  `_log_realtime_capable_devices()` does not report it as orphaned.
+  `start_local_listeners()` and `CreateRefreshUnits()` iterate `devs`, so
+  the load-time filter already covers them.
+- **Pulsar counter still counts** pushes for ignored devices: the plugin
+  cannot stop Tuya from sending them, and hiding them would make the
+  credits tile lie about the account's real consumption.
+- `ignored_devices` is a module-level set, filled in `onStart()` and
+  cleared in `onStop()`.
+
 ## Known Issues
 
 ### Security camera support (`cdsxj`)
@@ -719,22 +771,27 @@ The new log line to grep for when testing orphaned device handling is
 
 ### Git Operations
 
-    # Check status
+    # Check status (read-only)
     git status --short
     git diff -- plugin.py
 
-    # Commit format
-    git commit -m "Description
+**Do NOT touch git.** The project owner wants to review and test the
+changes first:
 
-    Generated with [Devin](https://devin.ai)
+- Do **not** run `git add` / `git stage` (leave the working tree
+  unstaged).
+- Do **not** run `git commit`.
+- Do **not** run `git push` and do **not** create a PR.
+- Do **not** reset, rebase, amend, stash, checkout or otherwise rewrite
+  history.
 
-    Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>"
+Just edit the files and stop. The owner decides when (and whether) the
+work is committed or pushed. If a change is finished, say so and leave
+it in the working tree.
 
-**NEVER push automatically.** The project owner wants to test on real
-hardware first. Commit locally if it helps to keep the work together,
-but do not run `git push` (and do not create a PR) until the owner has
-explicitly confirmed that the change works. When in doubt, leave the
-commits unpushed and ask.
+Historical note: earlier work was committed with a `Generated with
+[Devin](https://devin.ai)` trailer; the owner has since asked for no
+commits at all, so this template is no longer used by the agent.
 
 ### Version bump
 
@@ -878,6 +935,15 @@ Common combinations:
 When in doubt, add `question` and ask for a log.
 
 ## Code Conventions
+
+### Language
+
+- **All comments and docstrings in `plugin.py` are written in English.** The
+  project owner asked for this explicitly. Log messages and user-facing
+  strings are English too. Dutch is fine in `AGENTS.md` prose and in commit
+  or issue discussions, but not in the code itself.
+- Keep the existing tone: explain *why* a branch exists, name the issue
+  number when there is one, and avoid restating what the code already says.
 
 ### DeviceType Function
 - Signature: `DeviceType(category, product_id=None, product_name=None)`
@@ -1029,6 +1095,25 @@ block and the status-update block drifting apart.
 - The set is filled once during startup (after the device loop) and
   cleared in `onStop()`.
 - See *Orphaned devices* for the full description and the log line format.
+
+### Ignored devices
+- `ignored_devices` is a module-level set of lower-cased Tuya device IDs,
+  read from `Parameters['Address']` in `onStart()` and cleared in
+  `onStop()`. Never compare it case-sensitively: always
+  `str(dev_id).lower() in ignored_devices`.
+- `_drop_ignored_devices(devs)` must be called at **every** place that
+  loads a device list (cloud, `tuya-raw.json`, testdata), immediately
+  after the load and before the first per-device API call. Dropping the
+  ID later would already have cost the calls the feature exists to save.
+- `_mark_units_inactive()` is the only place that sets `Used=0`; both
+  the orphaned and ignored wrappers must go through it, and it must keep
+  `UpdateProperties=True`.
+- The orphan scan must check `ignored_devices` **before** `tuya_ids`,
+  otherwise a deliberately ignored device is reported as "device
+  removed".
+- Every new update path must also skip `ignored_devices` (Pulsar,
+  `onCommand`, `RefreshDevice`, IP scan reporting, realtime overview).
+- See *Ignored devices* for the full description.
 
 ### Logging helpers
 - Use the structured `Log()`, `Debug()`, and `Error()` helpers for all
@@ -1805,7 +1890,111 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.0B)
+### Current (Version 3.4.1)
+
+**Ignore list for Tuya device IDs**
+
+A user with a large Tuya account wants a few device IDs to be skipped
+entirely, above all so they stop consuming cloud API calls.
+
+- The list lives in the hardware **Address** field (XML param label
+  `Ignore device IDs (comma separated)`). The six `Mode` fields are all
+  taken (region, search ID, poll interval, rescan interval, refresh
+  buttons, debug) and the Domoticz build the plugin runs on
+  (2026.4 / build 18468) does not persist custom `<param>` fields in the
+  `Hardware.Settings` column — its binary has no `Settings JSON` support.
+  `Address` is unused by this plugin, is saved with the hardware row and
+  arrives as `Parameters['Address']`. Should a future Domoticz support
+  custom params, moving the field later is safe: only the XML header and
+  `_load_ignored_devices()` change.
+- `_split_ignored_devices(raw)` — comma, semicolon **and** whitespace all
+  separate IDs, so a pasted list, one-ID-per-line or `a,b;c` all work.
+  Every ID is lower-cased; all comparisons use `.lower()` because the
+  Tuya platform shows lower-case IDs but users may paste them capitalised.
+- `_load_ignored_devices()` — read once in `onStart()` (before the first
+  device load), logs one `event="ignore"` line listing the IDs.
+- `_drop_ignored_devices(devs)` — removes ignored IDs from the freshly
+  loaded device list **before** the first per-device request, so the
+  plugin never calls `getproperties()`, `getstatus()` or `getdps()` for an
+  ignored device. This is what actually saves the API budget: the only
+  unavoidable cloud call is the single account-wide `getdevices()`.
+  Called at all three load points: the cloud path (right after
+  `Successfully fetched N device(s)`), the `tuya-raw.json` path and the
+  testdata `debug_devices.json` path.
+- `_mark_units_inactive(dev_id, dev_name, event, reason)` — shared helper
+  that sets `Used=0` on every unit with
+  `unit.Update(Log=False, UpdateProperties=True)`. Both
+  `_mark_orphaned_device_inactive()` (event `device removed`) and
+  `_mark_ignored_device_inactive()` (event `device ignored`) are thin
+  wrappers now, so the "Used flag is only persisted with
+  UpdateProperties=True" rule lives in exactly one place.
+- Because ignored devices are dropped from `devs`, the orphan scan would
+  otherwise report them as "no longer reported by Tuya". It now checks
+  `ignored_devices` **first** and marks them with the `device ignored`
+  line. Units are kept (never deleted), so IDX, history and dzVents
+  references survive; the user removes the ID from the field, restarts
+  the plugin, and re-enables the units in Setup → Devices.
+- Additional guards: `_pulsar_on_message()` returns before the incoming
+  message is logged (an ignored device must not spam the log on every
+  push), `onCommand()` and `RefreshDevice()` return early,
+  `_log_local_scan_results()` no longer lists an ignored ID as `UNLINKED`
+  (it counts them separately at Debug level), and
+  `_log_realtime_capable_devices()` does not report them as orphaned.
+  `start_local_listeners()` and `CreateRefreshUnits()` iterate `devs`, so
+  the load-time filter already covers them.
+- `ignored_devices` is cleared in `onStop()` and re-read in `onStart()`.
+- The Pulsar message counter still counts pushes for ignored devices: the
+  plugin cannot stop Tuya from sending them, so hiding them would only
+  make the credits tile lie about the account's real consumption.
+
+### Previous released (Version 3.4.0c)
+
+**Dehumidifier units 6-14 restored (status block was off by one)**
+
+Commit `88de5c3` ("Fix Colour typo in dehumidifier RGB Set Color
+handler") copied the aromatherapy RGB handler into the dehumidifier
+`onCommand` block and, to make room for it, inserted a `colour_data`
+block at Unit 6 in the dehumidifier status block and shifted every unit
+after it by +1. The dehumidifier creation block never creates a colour
+unit (Unit 6 is Temperature, units 5-14 were already taken), so the
+result was:
+
+| Unit | Created as | Received after `88de5c3` |
+|---|---|---|
+| 5 | Fault (Text) | *`Set Level` handler sent `work_mode`* |
+| 6 | Temperature | colour JSON (or `KeyError(1)` when unit 6 was absent) |
+| 7 | Humidity | temperature |
+| 8 | Temperature + Humidity | humidity |
+| 9 | Child lock (switch) | `temp;hum;0` |
+| 10 | Anion | child_lock |
+| 11 | Filter reset | anion |
+| 12 | Filter life (243/6) | filter_reset |
+| 13 | Runtime total reset | filter_life |
+| 14 | Runtime (Custom `1;Hour`) | runtime_total_reset |
+| 15 | *does not exist* | type_of_equipment |
+
+Fixed by restoring the pre-`88de5c3` mapping:
+`fault 5`, `temp_indoor 6`, `humidity_indoor 7`,
+`temp_indoor+humidity_indoor 8`, `child_lock 9`, `anion 10`,
+`filter_reset 11`, `filter_life 12`, `runtime_total_reset 13`,
+`type_of_equipment 14`.
+
+Also fixed in the same block:
+
+- Removed the dead `Set Level` Unit 5 (`work_mode`) and `Set Color`
+  Unit 6 handlers from `onCommand`. The dehumidifier never creates those
+  units (unit 5 is a Text fault sensor, unit 6 a temperature sensor), so
+  they were unreachable copies of the aromatherapy block.
+- `dehumidifier_toggles` Unit 11 sent the `filter_life` DP, but Unit 11
+  is the **Filter reset** switch; it now sends `filter_reset`. Unit 12
+  (`filter_life`, 243/6) is read-only.
+- The Anion unit (10) was gated on `searchCode('switch', ...)`, so every
+  dehumidifier got a phantom Anion tile that could never change. It is
+  now gated on `anion` (functions **or** status), so only devices that
+  report the DP get the unit. Existing units keep their number.
+
+If a dehumidifier model really has an RGB light, it needs a **new** unit
+number (15+), gated on `colour_data`; it must not reuse 6.
 
 **Device removed in Domoticz while Tuya still reports it**
 
