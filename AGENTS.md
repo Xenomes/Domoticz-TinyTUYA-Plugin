@@ -1890,7 +1890,98 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.1)
+### Current (Version 3.4.2)
+
+**A testdata fixture schema belongs to one device only (issues #232, #236)**
+
+Two users reported units that belong to a completely different device
+type:
+
+- issue #236: the `dc` spotlight `bf1574e4cf283f8f72ywpk` ("Faretti
+  esterni giardino") got the aromatherapy units `(Light)`,
+  `(Lightmode)` (off|1|2), `(Mist grade)` (off|small|big), `(Scene)`
+  and `(RGB)`;
+- issue #232: the `tdq` breaker `bf4911dc39055a7046jjua` ("Luce
+  gazebo") got the heater units `(Display)`, `(Louver)`,
+  `(Open window detection)`, `(Level)` and `(Display light)`.
+
+Neither can happen while each device is created from its own schema:
+every creation block is gated on `searchCode()` against that device's
+`FunctionProperties`/`StatusProperties`, and the category comes from
+`properties[dev_id]['category']`. Reproducing the creation block
+offline from the `236/dump.json` device list shows a clean result for
+both devices (the spotlight creates Unit 1 plus the four
+`LED 1..4` units 11–14, the breaker creates Unit 1 only).
+
+The only code path that can attach one device's schema to another
+device is **testdata mode**. It loaded `debug_devices.json` (a device
+list) together with `debug_functions.json` (ONE schema) and assigned
+that single schema to *every* listed device:
+
+```python
+for dev in devs:
+    properties[dev['id']] = raw['result']   # same dict for all devices
+```
+
+Every device therefore got the fixture's category and DP list, and the
+creation block built that device type's units under each device's own
+name. A fixture left in the plugin folder after a debugging session
+(which is what `backup/debug_devices.json.off` in this repo is: a
+fixture renamed so it stops being picked up) therefore filled the
+Domoticz database with phantom units that no later restart removes,
+because `createDevice()` never recreates them and nothing ever
+disables them.
+
+**Fix (`_testdata_schema_map()`):** the fixture schema is now mapped to
+the device it belongs to.
+
+- Historical single-schema fixture (`{"result": {...}}`): used for the
+  one device whose `category` matches the schema, or for the only
+  device when `debug_devices.json` holds a single entry. All other
+  listed devices are dropped from the testdata run with one ERROR line
+  explaining how to test more devices.
+- Fixture with no `category` at all (older dumps): keeps working with
+  the first listed device, as before.
+- No device in the list matches the schema's category: nothing runs and
+  the log says so.
+- New: `debug_functions.json` may also be a map
+  `{"<dev_id>": {"result": {...}}}` (or `{"<dev_id>": {"functions":
+  [...], "status": [...]}}`), so a fixture *can* describe several
+  devices when it holds one schema per device.
+
+**Second fix in the same area:** the orphan scan at the end of
+`onHandleThread()` now skips `testdata` runs
+(`for existing_id in ([] if testdata else list(Devices))`). A
+`debug_devices.json` fixture is a developer snapshot, not the account's
+device list, so every device missing from it was being marked
+`Used=0` — a leftover fixture emptied the dashboard and the units had
+to be re-enabled by hand.
+
+The startup warning now names the three files that cause this
+(`debug_devices.json`, `debug_functions.json`, `debug_result.json`) and
+says they must be deleted for normal operation.
+
+**Recovering an affected installation:** the phantom units are real
+`DeviceStatus` rows created once; deleting the three `debug_*.json`
+files and restarting stops new ones but does not remove them. The user
+deletes the phantom units in Setup → Devices and keeps the real ones
+(the spotlight keeps Unit 1 and 11–14; the breaker keeps Unit 1).
+
+**Reproduction:** running the real creation block offline against the
+23 devices of `236/dump.json` gives clean units for every device when
+each device uses its own schema (spotlight: Unit 1 + LED 1-4; breaker:
+Unit 1 only; heater: 1-3, 18-22, 35; humidifier: 1-6). Giving all 23
+devices the humidifier schema produces exactly the tiles from the
+#236 screenshot on the spotlight — Unit 2 `(Light)`, Unit 3
+`(Lightmode)` `off|1|2`, Unit 4 `(Mist grade)` `off|small|big`, Unit 5
+`(Scene)`, Unit 6 `(RGB)` — and giving them the heater schema produces
+the `Luce gazebo` units from #232. That is the confirmed vector.
+
+**Remaining caveat:** a fixture-free installation cannot produce
+these units (verified above). If such an installation is ever shown to
+do so, the cause is elsewhere and this note must be revisited.
+
+### Previous released (Version 3.4.1)
 
 **Ignore list for Tuya device IDs**
 

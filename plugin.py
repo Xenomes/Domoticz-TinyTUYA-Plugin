@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.1" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.2" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.1</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.2</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2201,7 +2201,7 @@ class BasePlugin:
         if os.path.isfile(Parameters['HomeFolder'] + '/debug_devices.json'):
             testdata = True
             fulllocal = False
-            Error(event="startup", message='!!! Warning Plugin overruled by local json files !!!')
+            Error(event="startup", message='!!! Warning Plugin overruled by local json files (debug_devices.json, debug_functions.json, debug_result.json) - delete them and restart the plugin for normal operation !!!')
         elif os.path.isfile(Parameters['HomeFolder'] + '/tuya-raw.json'):
             testdata = False
             fulllocal = True
@@ -4107,11 +4107,18 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                 properties = {}
 
                 with open(Parameters['HomeFolder'] + '/debug_functions.json') as fFile:
-                    raw = json.load(fFile)
+                    raw_functions = json.load(fFile)
+
+                # One fixture schema can only describe one device. Only the
+                # devices that actually have a matching schema take part in
+                # the testdata run, so a leftover fixture can never build
+                # another device type's units on this device (issue #232/#236).
+                schema_map = _testdata_schema_map(devs, raw_functions)
+                devs = [dev for dev in devs if dev.get('id') in schema_map]
 
                 for dev in devs:
                     dev_id = dev['id']
-                    properties[dev_id] = raw['result']
+                    properties[dev_id] = schema_map[dev_id]
 
                     if not properties[dev_id].get('functions'):
                         Error(event='error', message=f"!! Warning Functions data is missing for {dev.get('name', 'Unknown')} ({dev_id}) !!")
@@ -7644,7 +7651,10 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
         # after the device loop, not per device.
         try:
             tuya_ids = {d.get('id') for d in devs}
-            for existing_id in list(Devices):
+            # A debug_devices.json fixture is a developer snapshot, not the
+            # account's real device list: devices missing from it must not be
+            # marked inactive, or a leftover fixture empties the dashboard.
+            for existing_id in ([] if testdata else list(Devices)):
                 if existing_id == USAGE_DEVICE_ID:
                     continue          # plugin's own credits device
                 if str(existing_id).lower() in ignored_devices:
@@ -9023,6 +9033,74 @@ def _drop_ignored_devices(devs):
         Log(event="ignore",
             message=f"ignoring {len(dropped)} device(s) from the ignore list: {', '.join(sorted(dropped))}")
     return kept
+
+def _testdata_schema_map(devs, raw):
+    """Return {dev_id: schema} for the devices listed in debug_devices.json.
+
+    `debug_functions.json` holds ONE schema in its historical form
+    `{"result": {...}}`, while `debug_devices.json` may list any number of
+    devices. Giving that one schema to every listed device gives each of them
+    the same category and DP list, so the creation block then builds the
+    units of *that* device type for all of them. This is how a `dc` spotlight
+    ended up with the aromatherapy units `(Light)`, `(Lightmode)`,
+    `(Mist grade)`, `(Scene)` and `(RGB)` (issue #236) and how a `tdq`
+    breaker ended up with the heater units `(Display)`, `(Louver)` and
+    `(Level)` (issue #232).
+
+    A single-schema fixture therefore belongs to exactly one device: the
+    device whose category matches the schema, or the only device when the
+    list holds a single entry. Devices it cannot describe are dropped from
+    the testdata run instead of being created with a foreign template.
+
+    A fixture that really needs several devices can be a map as well:
+    `{"<dev_id>": {"result": {...}}}` or `{"<dev_id>": {"functions": [...],
+    "status": [...]}}`. Every listed device then gets its own schema.
+    """
+    schemas = {}
+    if not isinstance(raw, dict):
+        return schemas
+
+    if 'result' in raw:
+        single = raw.get('result') or {}
+        category = str(single.get('category') or '')
+        target = None
+        if len(devs) == 1:
+            target = devs[0]
+        else:
+            for dev in devs:
+                if category and str(dev.get('category') or '') == category:
+                    target = dev
+                    break
+        if target is None and devs and not category:
+            # Older fixtures have no category: keep them working with the
+            # first (and normally only) listed device.
+            target = devs[0]
+        if target is None:
+            if devs:
+                Error(event='testdata', message=(
+                    f"debug_functions.json holds a schema for category "
+                    f"'{category}', but no device in debug_devices.json has "
+                    f"that category: nothing to test. Fix the fixture so the "
+                    f"device and its schema belong together."))
+            return schemas
+        schemas[target.get('id')] = single
+        skipped = [dev for dev in devs if dev is not target]
+        if skipped:
+            Error(event='testdata', message=(
+                f"debug_functions.json holds one schema (category "
+                f"'{category or 'unknown'}'), so only "
+                f"'{target.get('name')}' ({target.get('id')}) is used as "
+                f"testdata; skipping {len(skipped)} other device(s) from "
+                f"debug_devices.json. One fixture cannot describe them: "
+                f"use a map of device ID -> schema to test more devices."))
+        return schemas
+
+    for dev_id, schema in raw.items():
+        if isinstance(schema, dict) and 'result' in schema:
+            schema = schema.get('result') or {}
+        if isinstance(schema, dict) and (schema.get('functions') or schema.get('status')):
+            schemas[dev_id] = schema
+    return schemas
 
 def _mark_units_inactive(dev_id, dev_name, event, reason):
     """Set Used=0 on every unit of a device and persist it to the database.
