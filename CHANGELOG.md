@@ -182,3 +182,4 @@
 | 3.4.0c | Dehumidifier: restore unit 6-14 status mapping broken by a copied RGB block |
 | 3.4.1 | Ignore device IDs via Address field: no cloud API calls, no units, no polling or Pulsar |
 | 3.4.2 | Testdata: one schema belongs to one device, no phantom units from a stale fixture |
+| 3.4.2a | Fix: RGBIC spotlight no longer gets aromatherapy template. #232|

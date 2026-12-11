@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.2" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.2a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.2</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.2a</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -1128,7 +1128,8 @@ def _pulsar_on_message(msg):
     try:
         category = properties.get(dev_id, {}).get('category')
         product_name = properties.get(dev_id, {}).get('product_name')
-        dev_type = DeviceType(category, None, product_name) if category else None
+        product_id = properties.get(dev_id, {}).get('product_id', '')
+        dev_type = DeviceType(category, product_id, product_name) if category else None
     except Exception:
         dev_type = None
 
@@ -1797,7 +1798,14 @@ def _log_realtime_capable_devices():
     try:
         tuya_ids = set()
         realtime_devices = {}  # dev_id -> (name, unit, label)
-        for dev in devs:
+        dev_list = devs or []
+        if not dev_list:
+            # Startup starts the device fetch in a background thread; Pulsar can be
+            # ready before devs/properties are populated. Reporting then would mark
+            # every Domoticz device as orphaned, which is a false positive.
+            Debug(event="pulsar", message="Realtime overview skipped: device list not loaded yet")
+            return
+        for dev in dev_list:
             dev_id = dev.get('id')
             tuya_ids.add(dev_id)
             category = properties.get(dev_id, {}).get('category')
@@ -1838,6 +1846,8 @@ def _log_realtime_capable_devices():
         orphaned = []
         try:
             for existing_id in Devices:
+                if existing_id == USAGE_DEVICE_ID:
+                    continue      # plugin's own credits device, never reported by Tuya
                 if existing_id in orphaned_devices:
                     continue
                 if str(existing_id).lower() in ignored_devices:
@@ -2037,7 +2047,7 @@ def start_local_listeners():
     # would be accepted at the TCP layer but have its payload silently dropped by the device. No error
     # is raised, the device simply does not act. Hence v3.1 devices are polled through the same
     # short-lived socket used for commands, and no persistent listener is started for them.
-    for dev in devs:
+    for dev in (devs or []):
         dev_id = dev.get('id')
         if not dev_id or not dev.get('key') or not (localtuya.get(dev_id) or {}).get('ip'):
             continue
@@ -2214,7 +2224,17 @@ class BasePlugin:
         ignored_devices = _load_ignored_devices()
         # DomoticzEx.Heartbeat(2)
         _usage_load()
-        threading.Thread(target=onHandleThread, args=(True, False), daemon=True).start()
+        def _run_startup():
+            # The startup poll must take the same lock as heartbeat/refresh/Pulsar,
+            # otherwise it can race and corrupt the shared device state (e.g. devs=None).
+            if not _handle_lock.acquire(timeout=120):
+                Error(event="startup", message="Startup poll could not acquire lock")
+                return
+            try:
+                onHandleThread(True, False)
+            finally:
+                _handle_lock.release()
+        threading.Thread(target=_run_startup, daemon=True).start()
         # onHandleThread(True, False)
         CreateRefreshUnits()
         _usage_create_devices()
@@ -2861,12 +2881,13 @@ class BasePlugin:
                         SendCommandTuya(DeviceID, 'anti_bother', True)
                         UpdateDomoticz(DeviceID, Unit, True, 1, 0, source='command')
                     if Unit == 19:
-                        if Command == 'Off':
-                            SendCommandTuya(DeviceID, 'light', False)
-                            UpdateDomoticz(DeviceID, 19, False, 0, 0, source='command')
-                        elif Command == 'On':
-                            SendCommandTuya(DeviceID, 'light', True)
-                            UpdateDomoticz(DeviceID, 19, True, 1, 0, source='command')
+                        # Inverted for the j13qydx3msgu6vnq heater (issue #232): display off = true.
+                        light_value = (Command == 'On')
+                        if dev_type == 'heater' and str(product_id) == 'j13qydx3msgu6vnq':
+                            light_value = not light_value
+                        if Command in ('Off', 'On'):
+                            SendCommandTuya(DeviceID, 'light', light_value)
+                            UpdateDomoticz(DeviceID, 19, Command == 'On', int(Command == 'On'), 0, source='command')
                     elif Unit == 20:
                         if Command == 'Off':
                             SendCommandTuya(DeviceID, 'baiye', False)
@@ -2891,7 +2912,11 @@ class BasePlugin:
                     #     UpdateDomoticz(DeviceID, 23, Level, 1, 0, source='command')
                     extra = {30: 'turbo', 31: 'quiet', 32: 'sleep', 33: 'energy_save', 34: 'healthy', 35: 'light'}
                     if Unit in extra and Command in ('On', 'Off'):
-                        SendCommandTuya(DeviceID, extra[Unit], Command == 'On')
+                        value = (Command == 'On')
+                        # Inverted for the j13qydx3msgu6vnq heater display light (issue #232).
+                        if extra[Unit] == 'light' and dev_type == 'heater' and str(product_id) == 'j13qydx3msgu6vnq':
+                            value = not value
+                        SendCommandTuya(DeviceID, extra[Unit], value)
                         UpdateDomoticz(DeviceID, Unit, Command == 'On', int(Command == 'On'), 0)
                 if dev_type in ('sensor', 'switch/sensor'):
                     if Command == 'Set Level' and Unit == 15:
@@ -4154,7 +4179,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
 
         # Proactive ping loop for battery WiFi devices to wake them up
         if local and not testdata and not fulllocal:
-            for dev in devs:
+            for dev in (devs or []):
                 dev_id = dev.get('id')
                 if not dev_id:
                     continue
@@ -4226,10 +4251,10 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
             StatusProperties   = properties.get(dev['id'], {}).get('status', [])
             FunctionProperties = properties.get(dev['id'], {}).get('functions', [])
             ResultValue        = result.get(dev['id'], [])
-            product_id         = getConfigItem(dev['id'], 'product_id') or ''
-            category           = properties.get(dev['id'], {}).get('category', 'unknown')
+            product_id         = getConfigItem(dev['id'], 'product_id') or dev.get('product_id') or ''
+            category           = properties.get(dev['id'], {}).get('category') or dev.get('category') or 'unknown'
             dev_name           = dev.get('name', 'Unknown Device')
-            dev_product_name   = dev.get('product_name', 'Unknown Device')
+            dev_product_name   = properties.get(dev['id'], {}).get('product_name') or dev.get('product_name', 'Unknown Device')
             dev_type           = DeviceType(category, product_id, dev_product_name)
             dev_id             = dev.get('id', 'Unknown ID')
             is_ir_device       = dev_type in ('smartir', 'infrared', 'infrared_ac')
@@ -6510,7 +6535,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         UpdateDomoticz(dev_id, 1, True, 0, 0)
                 if online:
                     try:
-                        def update_bool_device(code, unit, value=None):
+                        def update_bool_device(code, unit, value=None, invert=False):
                             # Check if the given code is present and device is valid
                             if not searchCode(code, StatusProperties) or not checkDevice(dev_id, unit):
                                 return False
@@ -6519,7 +6544,10 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 currentstatus = StatusDeviceTuya(code)
                             else:
                                 currentstatus = False if value == StatusDeviceTuya(code) else True
-                            UpdateDomoticz(dev_id, unit, bool(currentstatus), int(bool(currentstatus)), 0)
+                            currentstatus = bool(currentstatus)
+                            if invert:
+                                currentstatus = not currentstatus
+                            UpdateDomoticz(dev_id, unit, currentstatus, int(currentstatus), 0)
                             return True
 
                         def update_value_device(code, unit, codeunit=None):
@@ -7059,13 +7087,17 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 pass
                             update_dualvalue_device('temp_current', 'humidity_current', 16)
                             update_bool_device('anti_bother', 17)
-                            update_bool_device('light', 19)
+                            # 'light' is used by several device types (aromatherapy lamp, etc.)
+                            # On this heater family (issue #232) the display/light DP is inverted:
+                            # true = display off, false = display on.
+                            light_inverted = (dev_type == 'heater' and str(product_id) == 'j13qydx3msgu6vnq')
+                            update_bool_device('light', 19, invert=light_inverted)
                             update_bool_device('baiye', 20)
                             update_bool_device('openwindow', 21)
                             update_select_device('level', 22)
                             # update_selectnum_device('countdown', 23)
                             for unit, code in ((30, 'turbo'), (31, 'quiet'), (32, 'sleep'), (33, 'energy_save'), (34, 'healthy'), (35, 'light')):
-                                update_bool_device(code, unit)
+                                update_bool_device(code, unit, invert=(code == 'light' and light_inverted))
                             update_text_device('fault',18)
                             battery_device()
 
@@ -7750,7 +7782,10 @@ def DeviceType(category, product_id=None, product_name=None):
     'https://github.com/tuya/tuya-home-assistant/wiki/Supported-Device-Category'
     resultdev = 'unknown'  # Initialize with default value
 
-    if product_id in {'uoa3mayicscacseb', 'igtakqsfhbr7qsp7'}:
+    # Specifieke product_id's eerst (overschrijft category)
+    if product_id in {'tihpfl49x2ozdkab'}:  # OUTDOOR 4 LIGHTS RGBIC-W SMART SET
+        resultdev = 'light'
+    elif product_id in {'uoa3mayicscacseb', 'igtakqsfhbr7qsp7'}:
         resultdev = 'cover'
     elif product_id in {'chfpey4klfcp1ipl'}:
         resultdev = 'dimmer'
@@ -7842,6 +7877,15 @@ def DeviceType(category, product_id=None, product_name=None):
         resultdev = 'infrared_ac'
     elif 'infrared_' in category: # keep it last
         resultdev = 'infrared'
+
+    if resultdev == 'unknown' and product_name:
+        pn = str(product_name).lower()
+        if 'light' in pn or 'lamp' in pn or 'led' in pn or 'rgb' in pn:
+            resultdev = 'light'
+        elif 'heater' in pn:
+            resultdev = 'heater'
+        elif 'humidifier' in pn or 'aroma' in pn:
+            resultdev = 'aromatherapy'
 
     Debug(event='devicetype', message=resultdev)
     return resultdev
