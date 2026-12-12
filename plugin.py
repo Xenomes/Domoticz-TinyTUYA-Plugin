@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.2a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.2b" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.2a</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.2b</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2176,7 +2176,15 @@ def CloudFallback(dev_id, dev_name, now):
 
     try:
         cloud = tuya.getstatus(dev_id)
-        ResultValue = cloud.get('result') or []
+        if not isinstance(cloud, dict) or cloud.get('success') is False:
+            Debug(device=dev_id, name=dev_name, event="cloud fallback",
+                  message=f"failed: API error response {cloud}")
+            # Failed call does not move the timestamp, so the next heartbeat
+            # will try again. Keep held values so the device is not wiped.
+            return held, False
+        ResultValue = cloud.get('result')
+        if not isinstance(ResultValue, list):
+            ResultValue = []
         cloud_status_time[dev_id] = now
         # Update the cached result with fresh cloud values so subsequent
         # heartbeats (before the interval expires) return the fresh values
@@ -4006,8 +4014,18 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
 
                     try:
                         props = tuya.getproperties(dev_id).get('result', {})
+                        if not isinstance(props, dict):
+                            props = {}
                         props.setdefault('functions', [])
                         props.setdefault('status', [])
+                        # getproperties() does not always include category/product info;
+                        # keep the device-list metadata as fallback so type checks stay correct.
+                        if not props.get('category') and dev.get('category'):
+                            props['category'] = dev.get('category')
+                        if not props.get('product_id') and dev.get('product_id'):
+                            props['product_id'] = dev.get('product_id')
+                        if not props.get('product_name') and dev.get('product_name'):
+                            props['product_name'] = dev.get('product_name')
                         properties[dev_id] = props
 
                         result[dev_id] = tuya.getstatus(dev_id).get('result', {})
@@ -4361,10 +4379,19 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - last_cloud}")
                             try:
                                 cloud = tuya.getstatus(dev_id)
-                                ResultValue = cloud.get('result') or []
-                                online = True
-                                cloud_status_time[dev_id] = now
-                                _cloud_orphan_candidates.pop(dev_id, None)
+                                if not isinstance(cloud, dict) or cloud.get('success') is False:
+                                    Debug(device=dev_id, name=dev_name, event="cloud poll",
+                                          message=f"API error response {cloud}")
+                                    online = False
+                                    # Do not update cloud_status_time or cached result: keep last good readings
+                                    # and let the next poll retry.
+                                else:
+                                    ResultValue = cloud.get('result')
+                                    if not isinstance(ResultValue, list):
+                                        ResultValue = []
+                                    online = True
+                                    cloud_status_time[dev_id] = now
+                                    _cloud_orphan_candidates.pop(dev_id, None)
                             except Exception as e:
                                 online = False
                                 _note_cloud_error(dev_id, dev['name'], e)
@@ -6542,8 +6569,13 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             # Get the current status of the device
                             if value is None:
                                 currentstatus = StatusDeviceTuya(code)
+                                if currentstatus is None:
+                                    return False
                             else:
-                                currentstatus = False if value == StatusDeviceTuya(code) else True
+                                actual = StatusDeviceTuya(code)
+                                if actual is None:
+                                    return False
+                                currentstatus = False if value == actual else True
                             currentstatus = bool(currentstatus)
                             if invert:
                                 currentstatus = not currentstatus
@@ -6556,6 +6588,8 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 return False
                             # Get the current value of the device
                             currentvalue = StatusDeviceTuya(code)
+                            if currentvalue is None:
+                                return False
                             if str(currentvalue) != str(Devices[dev_id].Units[unit].sValue):
                                 UpdateDomoticz(dev_id, unit, currentvalue, 0, 0)
                             return True
@@ -6566,6 +6600,8 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 return False
                             # Get the current value of the device
                             value = StatusDeviceTuya(code)
+                            if value is None:
+                                return False
                             if isinstance(value, (int, float)):
                                 currentvalue = int(value)
                             else:
@@ -6581,8 +6617,11 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             # Get the current value of the device
                             currentvalue1 = StatusDeviceTuya(code1)
                             currentvalue2 = StatusDeviceTuya(code2)
+                            if currentvalue1 is None or currentvalue2 is None:
+                                return False
                             currentdomo = Devices[dev_id].Units[unit].sValue
-                            if str(currentvalue1) != str(currentdomo.split(';')[0]) or str(currentvalue2) != str(currentdomo.split(';')[1]):
+                            parts = currentdomo.split(';')
+                            if len(parts) < 2 or str(currentvalue1) != str(parts[0]) or str(currentvalue2) != str(parts[1]):
                                 UpdateDomoticz(dev_id, unit, f"{currentvalue1};{currentvalue2};0", 0, 0)
                             return True
 
@@ -6592,10 +6631,16 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 return False
                             # Get the power value of the device
                             currentpower = StatusDeviceTuya(code)
+                            if currentpower is None:
+                                return False
                             lastupdate = (int(time.time()) - int(time.mktime(time.strptime(Devices[dev_id].Units[unit].LastUpdate, '%Y-%m-%d %H:%M:%S'))))
                             lastvalue = Devices[dev_id].Units[unit].sValue if len(Devices[dev_id].Units[unit].sValue) > 0 else '0;0'
                             # Calculating the Power Difference in an time interval
-                            UpdateDomoticz(dev_id, unit, f"{currentpower};{float(lastvalue.split(';')[1]) + ((currentpower) * (lastupdate / 3600))}", 0, 0, 1)
+                            try:
+                                last_total = float(lastvalue.split(';')[1])
+                            except Exception:
+                                last_total = 0.0
+                            UpdateDomoticz(dev_id, unit, f"{currentpower};{last_total + ((float(currentpower)) * (lastupdate / 3600))}", 0, 0, 1)
                             return True
 
                         def update_select_device(code, unit):
@@ -6659,19 +6704,26 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 return False
                             # Get the current mode of the device
                             value = StatusDeviceTuya(code)
+                            if value is None:
+                                return False
+                            currentmode = str(value).replace('_', ' ').capitalize()
                             # Loop through StatusProperties to set the mode
                             for item in StatusProperties:
                                 if item['code'] == code:
-                                    the_values = json.loads(item['values'])
+                                    try:
+                                        the_values = json.loads(item.get('values') or '{}')
+                                    except Exception:
+                                        the_values = {}
                                     mode = ['No fault']
-                                    if item['type'] == 'Bitmap':
-                                        mode.extend(the_values['label'])
-                                        currentmode = mode[value].replace('_', ' ').capitalize()
+                                    if item.get('type') == 'Bitmap':
+                                        mode.extend(the_values.get('label', []))
                                     else:
-                                        mode.extend(the_values['range'])
-                                        currentmode = mode[value].replace('_', ' ').capitalize()
+                                        mode.extend(the_values.get('range', []))
+                                    if isinstance(value, int) and 0 <= value < len(mode):
+                                        currentmode = str(mode[value]).replace('_', ' ').capitalize()
+                                    break
                             # Only update if the new value differs from the current value
-                            if str(currentmode) != str(Devices[dev_id].Units[unit].nValue):
+                            if str(currentmode) != str(Devices[dev_id].Units[unit].sValue):
                                 UpdateDomoticz(dev_id, unit, str(currentmode), 1, 0)
                             return True
 
@@ -7949,7 +8001,11 @@ def UpdateDomoticz(ID, Unit, sValue, nValue, TimedOut, AlwaysUpdate=0, source="p
 
 def StatusDeviceTuya(Function):
     if searchCode(Function, StatusProperties):
-        found = [item for item in ResultValue if re.search(r'\b'+Function+r'\b', item['code']) != None][0]
+        found = [item for item in ResultValue if re.search(r'\b'+Function+r'\b', item.get('code', '')) != None]
+        if not found:
+            Debug(event='status', message=f"StatusDeviceTuya called {Function} has no result value")
+            return None
+        found = found[0]
         valueRaw = found['value']
         # Which codes a device's units read decides whether its local connection can stand in for
         # the cloud poll, see LocalCovered(). Only the poll loop sets reading_dev, so a call from
