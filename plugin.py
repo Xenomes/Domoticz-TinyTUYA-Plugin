@@ -2918,7 +2918,8 @@ class BasePlugin:
                     #     mode = Devices[DeviceID].Units[Unit].Options['LevelNames'].split('|')
                     #     SendCommandTuya(DeviceID, 'countdown', mode[int(Level / 10)])
                     #     UpdateDomoticz(DeviceID, 23, Level, 1, 0, source='command')
-                    extra = {30: 'turbo', 31: 'quiet', 32: 'sleep', 33: 'energy_save', 34: 'healthy', 35: 'light'}
+                    extra = {30: 'turbo', 31: 'quiet', 32: 'sleep', 33: 'energy_save', 34: 'healthy', 35: 'light',
+                             50: 'anion', 51: 'heat', 52: 'mute', 53: 'wind_horizontal', 54: 'wind_vertical', 55: 'ac_limiter'}
                     if Unit in extra and Command in ('On', 'Off'):
                         value = (Command == 'On')
                         # Inverted for the j13qydx3msgu6vnq heater display light (issue #232).
@@ -4910,9 +4911,28 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         #             break
                         for unit, code, label in ((30, 'turbo', 'Turbo'), (31, 'quiet', 'Quiet'),
                                                   (32, 'sleep', 'Sleep'), (33, 'energy_save', 'Energy save'),
-                                                  (34, 'healthy', 'Health'), (35, 'light', 'Display light')):
+                                                  (34, 'healthy', 'Health'), (35, 'light', 'Display light'),
+                                                  # Solar (PV hybrid) air conditioner extras, category 'kt'
+                                                  (50, 'anion', 'Anion'), (51, 'heat', 'Heat'), (52, 'mute', 'Mute'),
+                                                  (53, 'wind_horizontal', 'Swing horizontal'), (54, 'wind_vertical', 'Swing vertical'),
+                                                  (55, 'ac_limiter', 'AC limiter')):
                             if createDevice(dev_id, unit) and searchCode(code, FunctionProperties):
                                 DomoticzEx.Unit(Name=f"{dev['name']} ({label})", DeviceID=dev_id, Unit=unit, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
+                        # Solar (PV hybrid) air conditioner power readings (DPs ac_input/pv_input in W,
+                        # total_power/saving_energy in Wh, pv_percentage in %). Units 40-46 are kept clear of
+                        # the cur_power based units 11-15.
+                        if createDevice(dev_id, 40) and searchCode('ac_input', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Grid W)", DeviceID=dev_id, Unit=40, Type=248, Subtype=1, Used=1).Create()
+                        if createDevice(dev_id, 41) and searchCode('pv_input', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (PV W)", DeviceID=dev_id, Unit=41, Type=248, Subtype=1, Used=1).Create()
+                        if createDevice(dev_id, 42) and searchCode('total_power', StatusProperties) and searchCode('ac_input', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (kWh total)", DeviceID=dev_id, Unit=42, Type=243, Subtype=29, Used=1).Create()
+                        if createDevice(dev_id, 43) and searchCode('saving_energy', StatusProperties) and searchCode('pv_input', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (kWh PV saved)", DeviceID=dev_id, Unit=43, Type=243, Subtype=29, Used=1).Create()
+                        if createDevice(dev_id, 44) and searchCode('pv_percentage', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (PV share)", DeviceID=dev_id, Unit=44, Type=243, Subtype=6, Used=1).Create()
+                        if createDevice(dev_id, 46) and searchCode('status', StatusProperties) and searchCode('pv_input', StatusProperties):
+                            DomoticzEx.Unit(Name=f"{dev['name']} (Operation)", DeviceID=dev_id, Unit=46, Type=243, Subtype=19, Used=1).Create()
                     if dev_type in ('sensor', 'switch/sensor'):
                         temp = searchCode('va_temperature', StatusProperties) or searchCode('temp_current', StatusProperties) or searchCode('local_temp', StatusProperties) or searchCode('Tin', StatusProperties)
                         hum = searchCode('va_humidity', StatusProperties) or searchCode('humidity_value', StatusProperties) or searchCode('local_hum', StatusProperties) or searchCode('humidity', StatusProperties) or searchCode('Hin', StatusProperties)
@@ -7148,8 +7168,23 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             update_bool_device('openwindow', 21)
                             update_select_device('level', 22)
                             # update_selectnum_device('countdown', 23)
-                            for unit, code in ((30, 'turbo'), (31, 'quiet'), (32, 'sleep'), (33, 'energy_save'), (34, 'healthy'), (35, 'light')):
+                            for unit, code in ((30, 'turbo'), (31, 'quiet'), (32, 'sleep'), (33, 'energy_save'), (34, 'healthy'), (35, 'light'),
+                                               (50, 'anion'), (51, 'heat'), (52, 'mute'), (53, 'wind_horizontal'), (54, 'wind_vertical'), (55, 'ac_limiter')):
                                 update_bool_device(code, unit, invert=(code == 'light' and light_inverted))
+                            # Solar (PV hybrid) air conditioner power readings. Counter units use the
+                            # "power;Wh" format of Type 243/29 with the device's own Wh counters.
+                            update_value_device('ac_input', 40)
+                            update_value_device('pv_input', 41)
+                            if searchCode('total_power', StatusProperties) and searchCode('ac_input', StatusProperties) and checkDevice(dev_id, 42):
+                                _w, _wh = StatusDeviceTuya('ac_input'), StatusDeviceTuya('total_power')
+                                if _w is not None and _wh is not None:
+                                    UpdateDomoticz(dev_id, 42, f"{_w};{_wh}", 0, 0)
+                            if searchCode('saving_energy', StatusProperties) and searchCode('pv_input', StatusProperties) and checkDevice(dev_id, 43):
+                                _w, _wh = StatusDeviceTuya('pv_input'), StatusDeviceTuya('saving_energy')
+                                if _w is not None and _wh is not None:
+                                    UpdateDomoticz(dev_id, 43, f"{_w};{_wh}", 0, 0)
+                            update_nvalue_device('pv_percentage', 44)
+                            update_text_device('status', 46)
                             update_text_device('fault',18)
                             battery_device()
 
