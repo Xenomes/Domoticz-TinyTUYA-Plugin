@@ -2240,11 +2240,14 @@ class BasePlugin:
                 return
             try:
                 onHandleThread(True, False)
+                # The device list (devs) exists only after the startup poll, so the Refresh buttons
+                # are created here; right after starting the thread it was still missing and
+                # CreateRefreshUnits() returned without creating anything
+                CreateRefreshUnits()
             finally:
                 _handle_lock.release()
         threading.Thread(target=_run_startup, daemon=True).start()
         # onHandleThread(True, False)
-        CreateRefreshUnits()
         _usage_create_devices()
         _usage_update_devices(force=True)
 
