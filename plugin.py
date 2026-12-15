@@ -7881,6 +7881,13 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                     continue
                 if existing_id in tuya_ids:
                     continue
+                if not devs:
+                    # No device list was loaded (cloud init failed, e.g. DNS
+                    # down at startup, so devs is still the empty list set
+                    # before the fetch). That says nothing about which devices
+                    # Tuya reports; marking every unit inactive here would
+                    # disable devices that are still reachable locally.
+                    continue
                 if existing_id in orphaned_devices:
                     continue          # already handled, do not repeat
                 try:
