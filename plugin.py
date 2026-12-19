@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.3" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.3a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.3</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.3a</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2161,6 +2161,44 @@ def LocalCovered(dev_id, dev_name):
                   message=f"is read from the cloud: {reason}")
     return missing
 
+def _valid_cloud_status(cloud):
+    """Return a non-empty status list when the Tuya response is usable, else None."""
+    if not isinstance(cloud, dict) or cloud.get('success') is False:
+        return None
+    status = cloud.get('result')
+    if not isinstance(status, list) or len(status) == 0:
+        return None
+    return status
+
+
+def _merge_cloud_status(dev_id, cloud_status):
+    """Merge a valid cloud status list into the cached result by DP code.
+
+    Existing cached entries (including local-only DPs not present in the cloud
+    response) are preserved; only matching codes are updated. Returns the merged
+    list that is stored in result[dev_id].
+    """
+    held = result.get(dev_id)
+    if not isinstance(held, list):
+        held = []
+    merged = list(held)
+    for new_item in cloud_status:
+        if not isinstance(new_item, dict):
+            continue
+        code = new_item.get('code')
+        if not code:
+            merged.append(new_item)
+            continue
+        for i, old in enumerate(merged):
+            if isinstance(old, dict) and old.get('code') == code:
+                merged[i] = new_item
+                break
+        else:
+            merged.append(new_item)
+    result[dev_id] = merged
+    return list(merged)
+
+
 def CloudFallback(dev_id, dev_name, now):
     # Held result for this device, or an empty list if we have nothing yet
     held = result.get(dev_id)
@@ -2176,21 +2214,19 @@ def CloudFallback(dev_id, dev_name, now):
 
     try:
         cloud = tuya.getstatus(dev_id)
-        if not isinstance(cloud, dict) or cloud.get('success') is False:
+        cloud_status = _valid_cloud_status(cloud)
+        if cloud_status is None:
             Debug(device=dev_id, name=dev_name, event="cloud fallback",
-                  message=f"failed: API error response {cloud}")
+                  message=f"failed: API error/empty response {cloud}")
             # Failed call does not move the timestamp, so the next heartbeat
             # will try again. Keep held values so the device is not wiped.
             return held, False
-        ResultValue = cloud.get('result')
-        if not isinstance(ResultValue, list):
-            ResultValue = []
         cloud_status_time[dev_id] = now
-        # Update the cached result with fresh cloud values so subsequent
-        # heartbeats (before the interval expires) return the fresh values
-        # instead of reverting to older held values
-        result[dev_id] = ResultValue
-        return ResultValue, True
+        # Merge fresh cloud values into the cache so subsequent heartbeats
+        # (before the interval expires) return fresh values, while preserving
+        # local-only DP entries that the cloud response does not include.
+        merged = _merge_cloud_status(dev_id, cloud_status)
+        return merged, True
     except Exception as e:
         Debug(device=dev_id, name=dev_name, event="cloud fallback", message=f"failed: {e}")
         # Failed call does not move the timestamp, so the next heartbeat
@@ -4383,22 +4419,30 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - last_cloud}")
                             try:
                                 cloud = tuya.getstatus(dev_id)
-                                if not isinstance(cloud, dict) or cloud.get('success') is False:
+                                cloud_status = _valid_cloud_status(cloud)
+                                if cloud_status is None:
                                     Debug(device=dev_id, name=dev_name, event="cloud poll",
-                                          message=f"API error response {cloud}")
+                                          message=f"API error/empty response {cloud}")
                                     online = False
                                     # Do not update cloud_status_time or cached result: keep last good readings
                                     # and let the next poll retry.
-                                else:
-                                    ResultValue = cloud.get('result')
+                                    ResultValue = result.get(dev_id) or []
                                     if not isinstance(ResultValue, list):
                                         ResultValue = []
+                                else:
                                     online = True
                                     cloud_status_time[dev_id] = now
+                                    # Merge fresh cloud values into the cache so partial DP lists
+                                    # and local-only entries are preserved.
+                                    ResultValue = _merge_cloud_status(dev_id, cloud_status)
                                     _cloud_orphan_candidates.pop(dev_id, None)
                             except Exception as e:
                                 online = False
                                 _note_cloud_error(dev_id, dev['name'], e)
+                                # Keep last good readings on transient exceptions.
+                                ResultValue = result.get(dev_id) or []
+                                if not isinstance(ResultValue, list):
+                                    ResultValue = []
                 else:
                     Debug(event='debug', message=f"Skipping status fetch for device {dev['name']} id {dev['id']} in full local mode")
                     online = False
