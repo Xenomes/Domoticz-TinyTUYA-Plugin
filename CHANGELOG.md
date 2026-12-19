@@ -184,3 +184,4 @@
 | 3.4.2 | Testdata: one schema belongs to one device, no phantom units from a stale fixture |
 | 3.4.2a | Fix: RGBIC spotlight no longer gets aromatherapy template. #232|
 | 3.4.2b | Cloud poll/fallback: keep last readings on API error; do not advance last-success time |
+| 3.4.3 | Add Solar AC (category kt) power readings and extra switches #329 |
