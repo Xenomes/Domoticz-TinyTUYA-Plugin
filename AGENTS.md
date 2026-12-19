@@ -1892,6 +1892,24 @@ treating it as motion would pulse the sensor on every poll.
 
 ### Current (Version 3.4.2)
 
+**Solar (PV hybrid) air conditioners, category `kt`**
+
+The Tuya "Solar AC" air conditioners (product key `gpjca2vt`) report their
+power and PV data in non-standard DPs, which the generic `thermostat`
+handler ignored. They are now read on the thermostat path, every unit only
+when the device schema has the code (`searchCode()`), so other `kt`
+devices are not affected:
+
+- Type 248/1 (W): unit 40 `(Grid W)` from `ac_input`, unit 41 `(PV W)` from `pv_input`.
+- Type 243/29 (kWh, `"W;Wh"`): unit 42 `(kWh total)` from `ac_input` + `total_power`,
+  unit 43 `(kWh PV saved)` from `pv_input` + `saving_energy`.
+- Type 243/6: unit 44 `(PV share)` from `pv_percentage`. Type 243/19: unit 46 `(Operation)` from `status`.
+- Switches (Type 244/73, same `extra` mechanism as units 30-35): unit 50 `anion`, 51 `heat`,
+  52 `mute`, 53 `wind_horizontal`, 54 `wind_vertical`, 55 `ac_limiter`.
+
+Units 40-46 and 50-55 are kept clear of the units 1-22 and 30-35 used by
+the thermostat path and of the `cur_power` based units 11-15.
+
 **A testdata fixture schema belongs to one device only (issues #232, #236)**
 
 Two users reported units that belong to a completely different device
