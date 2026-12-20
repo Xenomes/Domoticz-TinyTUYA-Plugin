@@ -1890,7 +1890,52 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.2)
+### Current (Version 3.4.4)
+
+**Cloud fallback/poll: keep last good readings on Tuya API error**
+
+Some Tuya cloud responses are explicit failures (for example
+`{"success": false, "code": 1106}` with no `result`). The cloud path
+must not treat those as a valid empty status.
+
+- Added `_valid_cloud_status(cloud)` to accept only a dict response with
+  `success is not False` and a non-empty `result` list.
+- Added `_merge_cloud_status(dev_id, cloud_status)` to merge a valid
+  cloud status into `result[dev_id]` by DP `code`, preserving existing
+  cached entries (including local-only DPs not present in the cloud
+  response).
+- `CloudFallback()`: on invalid response/exception keep held cache, do
+  not update `cloud_status_time[dev_id]`, return `(held, False)`. On a
+  valid response update `cloud_status_time` and merge into cache.
+- Periodic cloud poll (`onHandleThread`): same rule. Invalid response or
+  exception leaves `cloud_status_time`/cache untouched and restores
+  `ResultValue` from cached `result[dev_id]`; valid response merges and
+  advances `cloud_status_time`.
+- Regression tests added: `tests/test_cloud_fallback_cache.py`.
+
+**Smart lock TF1 / `mk` category DP-kit support (dump 240)**
+
+Tuya `mk` smart locks (e.g. Card+PIN+Fingerprint TF1,
+`product_id = 4valtqxxxh6zjs5y`) report lock/alarm/unlock events as Raw
+`*_kit` DPs instead of the boolean DPs used by older `ms`/`jtmspro`
+models.
+
+- `DeviceType()` now maps category `mk` to `smartlock`.
+- Smart lock creation accepts `closed_opened`/`closed_opened_kit` (state)
+  and `lock_alarm_kit` (alarm), and maps unlock-method kit aliases to
+  existing units: `unlock_card_kit` (4), `unlock_fingerprint_kit` (5),
+  `unlock_password_kit` (6), `unlock_phone_remote_kit` (7),
+  `unlock_temporary_kit` (11).
+- Status/Pulsar updates decode the three-byte Raw `closed_opened_kit`
+  frame through `_decode_closed_opened_kit()`: last byte `2` = locked,
+  `1` = unlocked (`AQAC` = locked, `AQAB` = unlocked, issue #240). Unknown
+  payloads are ignored rather than guessed. Alarm/unlock kit values are
+  treated as active when present/non-empty.
+- The status loop checks `searchCode()` before reading every alias, so a
+  device that has only the `*_kit` codes no longer produces a "not found"
+  line for each legacy code on every poll.
+
+### Previous (Version 3.4.2)
 
 **Solar (PV hybrid) air conditioners, category `kt`**
 

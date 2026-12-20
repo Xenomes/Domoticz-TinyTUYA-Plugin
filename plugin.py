@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.3a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.4" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.3a</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.4</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -140,6 +140,7 @@ import colorsys
 import time
 import re
 import base64
+import binascii
 import traceback
 import threading
 import datetime
@@ -1036,6 +1037,23 @@ def _camera_trigger_motion(dev_id, unit=CAMERA_MOTION_UNIT, source='poll'):
 
     threading.Thread(target=_reset, daemon=True).start()
 
+def _decode_closed_opened_kit(value):
+    """Return True when a TF1 strike is locked, False when released, None when unknown.
+
+    `closed_opened_kit` is a Raw DP carrying three bytes. The last byte is
+    2 for closed/locked and 1 for released/unlocked (issue #240). AQAC is
+    therefore locked and AQAB is unlocked.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if len(raw) == 3 and raw[-1] in (1, 2):
+        return raw[-1] == 2
+    return None
+
 def _pulsar_on_message(msg):
     """Called from the Pulsar network thread the instant Tuya reports a
     device status change (the same channel the Tuya app uses). We don't
@@ -1464,80 +1482,68 @@ def _pulsar_on_message(msg):
             value = item.get('value')
 
             # Lock motor state (Unit 1)
-            if code in ('lock_motor_state', 'rtc_lock', 'switch'):
-                is_locked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
+            if code in ('lock_motor_state', 'rtc_lock', 'switch', 'closed_opened', 'closed_opened_kit'):
+                if code in ('closed_opened', 'closed_opened_kit') and isinstance(value, str):
+                    # Only closed_opened_kit has a documented three-byte frame. Treat
+                    # other string payloads as opaque instead of guessing a state.
+                    is_locked = _decode_closed_opened_kit(value) if code == 'closed_opened_kit' else None
+                    if is_locked is None:
+                        Debug(event='pulsar', message=f"Pulsar: ignored unrecognised smartlock state payload for {_device_name(dev_id)} ({dev_id}) ({code}) value={value!r}")
+                        continue
+                else:
+                    is_locked = bool(value) if isinstance(value, (int, float, bool)) else str(value) not in ('0', 'false', 'False', 'open', 'unlocked')
                 # Unit 1: nValue=0 means locked (closed), nValue=1 means unlocked (open)
                 UpdateDomoticz(dev_id, 1, bool(not is_locked), int(not is_locked), 0, source='pulsar')
                 Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock {code}) -> {'locked' if is_locked else 'unlocked'}")
 
             # Alarm lock status (Unit 2 - selector)
-            elif code == 'alarm_lock':
+            elif code in ('alarm_lock', 'lock_alarm_kit'):
                 try:
-                    status_props = properties.get(dev_id, {}).get('status', [])
-                    for prop in status_props:
-                        if prop.get('code') == 'alarm_lock':
-                            the_values = json.loads(prop.get('values', '{}'))
-                            mode_list = []
-                            if prop.get('type') == 'Bitmap':
-                                mode_list.extend(the_values.get('label', []))
-                            else:
-                                mode_list.extend(the_values.get('range', []))
-                            # Find the index of the value
-                            try:
-                                level = mode_list.index(str(value)) * 10
-                                UpdateDomoticz(dev_id, 2, level, 1, 0, source='pulsar')
-                                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock alarm_lock) -> {value}")
-                            except ValueError:
-                                Debug(event='pulsar', message=f"Pulsar: unknown alarm_lock value '{value}' for {_device_name(dev_id)}")
-                            break
+                    if code == 'lock_alarm_kit':
+                        level = 10 if str(value) not in ('', '0', 'False', 'false', 'None') else 0
+                        UpdateDomoticz(dev_id, 2, level, 1, 0, source='pulsar')
+                        Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock {code}) -> {value}")
+                    else:
+                        status_props = properties.get(dev_id, {}).get('status', [])
+                        matched = False
+                        for prop in status_props:
+                            if prop.get('code') == 'alarm_lock':
+                                the_values = json.loads(prop.get('values', '{}'))
+                                mode_list = []
+                                if prop.get('type') == 'Bitmap':
+                                    mode_list.extend(the_values.get('label', []))
+                                else:
+                                    mode_list.extend(the_values.get('range', []))
+                                try:
+                                    level = mode_list.index(str(value)) * 10
+                                    UpdateDomoticz(dev_id, 2, level, 1, 0, source='pulsar')
+                                    Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock alarm_lock) -> {value}")
+                                except ValueError:
+                                    Debug(event='pulsar', message=f"Pulsar: unknown alarm_lock value '{value}' for {_device_name(dev_id)}")
+                                matched = True
+                                break
+                        if not matched:
+                            UpdateDomoticz(dev_id, 2, 10 if str(value) not in ('', '0', 'False', 'false', 'None') else 0, 1, 0, source='pulsar')
                 except Exception as e:
-                    Debug(event='pulsar', message=f"Pulsar: error processing alarm_lock for {_device_name(dev_id)}: {e}")
+                    Debug(event='pulsar', message=f"Pulsar: error processing {code} for {_device_name(dev_id)}: {e}")
 
             # Unlock methods (Units 3-11 - switches) - maintain compatibility with existing units
-            elif code == 'unlock_ble':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 3, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_ble) -> {is_unlocked}")
-
-            elif code == 'unlock_card':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 4, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_card) -> {is_unlocked}")
-
-            elif code == 'unlock_fingerprint':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 5, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_fingerprint) -> {is_unlocked}")
-
-            elif code == 'unlock_password':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 6, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_password) -> {is_unlocked}")
-
-            elif code == 'unlock_app':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 7, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_app) -> {is_unlocked}")
-
-            elif code == 'unlock_key':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 8, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_key) -> {is_unlocked}")
-
-            elif code == 'unlock_face':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 9, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_face) -> {is_unlocked}")
-
-            elif code == 'unlock_hand':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 10, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_hand) -> {is_unlocked}")
-
-            elif code == 'unlock_temporary':
-                is_unlocked = bool(value) if isinstance(value, (int, float)) else str(value) != '0'
-                UpdateDomoticz(dev_id, 11, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
-                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock unlock_temporary) -> {is_unlocked}")
+            elif code in ('unlock_ble', 'unlock_card', 'unlock_card_kit', 'unlock_fingerprint', 'unlock_fingerprint_kit', 'unlock_password', 'unlock_password_kit', 'unlock_app', 'unlock_phone_remote_kit', 'unlock_key', 'unlock_face', 'unlock_hand', 'unlock_temporary', 'unlock_temporary_kit'):
+                unit_map = {
+                    'unlock_ble': 3,
+                    'unlock_card': 4, 'unlock_card_kit': 4,
+                    'unlock_fingerprint': 5, 'unlock_fingerprint_kit': 5,
+                    'unlock_password': 6, 'unlock_password_kit': 6,
+                    'unlock_app': 7, 'unlock_phone_remote_kit': 7,
+                    'unlock_key': 8,
+                    'unlock_face': 9,
+                    'unlock_hand': 10,
+                    'unlock_temporary': 11, 'unlock_temporary_kit': 11,
+                }
+                unit = unit_map[code]
+                is_unlocked = str(value) not in ('', '0', 'False', 'false', 'None')
+                UpdateDomoticz(dev_id, unit, bool(is_unlocked), int(is_unlocked), 0, source='pulsar')
+                Debug(event='pulsar', message=f"Pulsar: fast path applied for {_device_name(dev_id)} ({dev_id}) (smartlock {code}) -> {is_unlocked}")
 
             # Handle battery status
             elif code in BATTERY_CODES:
@@ -6012,28 +6018,36 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Fan)", DeviceID=dev_id, Unit=4, Type=241, Subtype=3, Switchtype=7, Image=7, Used=1).Create()
 
                     if dev_type == 'smartlock':
-                        if createDevice(dev_id, 1) and (searchCode('lock_motor_state', StatusProperties) or searchCode('rtc_lock', StatusProperties)):
+                        if createDevice(dev_id, 1) and (searchCode('lock_motor_state', StatusProperties) or searchCode('rtc_lock', StatusProperties) or searchCode('closed_opened', StatusProperties) or searchCode('closed_opened_kit', StatusProperties)):
                             Log(event='create', message='Create device smart lock')
                             DomoticzEx.Unit(Name=f"{dev['name']} (State)", DeviceID=dev_id, Unit=1, Type=244, Subtype=73, Switchtype=0, Image=9, Used=1).Create()
-                        if createDevice(dev_id, 2) and searchCode('alarm_lock', StatusProperties):
+                        if createDevice(dev_id, 2) and (searchCode('alarm_lock', StatusProperties) or searchCode('lock_alarm_kit', StatusProperties)):
+                            alarm_code = 'alarm_lock' if searchCode('alarm_lock', StatusProperties) else 'lock_alarm_kit'
+                            options = {}
+                            options['LevelOffHidden'] = 'true'
+                            options['LevelActions'] = ''
+                            options['LevelNames'] = 'off|alarm'
+                            options['SelectorStyle'] = '0'
                             for item in StatusProperties:
-                                if item['code'] == 'alarm_lock':
-                                    the_values = json.loads(item['values'])
+                                if item['code'] == alarm_code:
+                                    try:
+                                        the_values = json.loads(item.get('values') or '{}')
+                                    except Exception:
+                                        the_values = {}
                                     mode = ['off']
-                                    if item['type'] == 'Bitmap':
-                                        mode.extend(the_values['label'])
-                                    else:
-                                        mode.extend(the_values['range'])
-                                    options = {}
-                                    options['LevelOffHidden'] = 'true'
-                                    options['LevelActions'] = ''
-                                    options['LevelNames'] = '|'.join(mode)
-                                    options['SelectorStyle'] = '0' if len(mode) < 5 else '1'
+                                    if item.get('type') == 'Bitmap':
+                                        mode.extend(the_values.get('label', []))
+                                    elif isinstance(the_values, dict):
+                                        mode.extend(the_values.get('range', []))
+                                    if len(mode) > 1:
+                                        options['LevelNames'] = '|'.join(mode)
+                                        options['SelectorStyle'] = '0' if len(mode) < 5 else '1'
+                                    break
                             DomoticzEx.Unit(Name=f"{dev['name']} (Status)", DeviceID=dev_id, Unit=2, Type=244, Subtype=62, Switchtype=18, Options=options, Image=13, Used=1).Create()
-                        for unit, code, label in ((3, 'unlock_ble', 'BLE'), (4, 'unlock_card', 'Card'), (5, 'unlock_fingerprint', 'Fingerprint'),
-                            (6, 'unlock_password', 'Password'), (7, 'unlock_app', 'App'), (8, 'unlock_key', 'Key'), (9, 'unlock_face', 'Face'), (10, 'unlock_hand', 'Hand'),
-                            (11, 'unlock_temporary', 'Temporary')):
-                            if createDevice(dev_id, unit) and searchCode(code, StatusProperties):
+                        for unit, codes, label in ((3, ('unlock_ble',), 'BLE'), (4, ('unlock_card', 'unlock_card_kit'), 'Card'), (5, ('unlock_fingerprint', 'unlock_fingerprint_kit'), 'Fingerprint'),
+                            (6, ('unlock_password', 'unlock_password_kit'), 'Password'), (7, ('unlock_app', 'unlock_phone_remote_kit'), 'App'), (8, ('unlock_key',), 'Key'), (9, ('unlock_face',), 'Face'), (10, ('unlock_hand',), 'Hand'),
+                            (11, ('unlock_temporary', 'unlock_temporary_kit'), 'Temporary')):
+                            if createDevice(dev_id, unit) and any(searchCode(code, StatusProperties) for code in codes):
                                 DomoticzEx.Unit(Name=f"{dev['name']} ({label})", DeviceID=dev_id, Unit=unit,
                                                 Type=244, Subtype=73, Switchtype=11, Used=1).Create()
 
@@ -7695,14 +7709,44 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                     UpdateDomoticz(dev_id, 4, currentdim, 1, 0)
 
                         if dev_type == 'smartlock':
-                            if update_bool_device('lock_motor_state', 1):
-                                pass
-                            elif update_bool_device('rtc_lock', 1):
-                                pass
-                            update_select_device('alarm_lock', 2)
-                            for unit, code in ((3, 'unlock_ble'), (4, 'unlock_card'), (5, 'unlock_fingerprint'), (6, 'unlock_password'), (7, 'unlock_app'), (8, 'unlock_key'),
-                                (9, 'unlock_face'), (10, 'unlock_hand'), (11, 'unlock_temporary')):
-                                update_bool_device(code, unit)
+                            lock_val = None
+                            lock_code_used = None
+                            for lock_code in ('lock_motor_state', 'rtc_lock', 'closed_opened', 'closed_opened_kit'):
+                                # Only read codes this device actually reports. Probing every
+                                # alias logs a "not found" line for each missing code on every
+                                # poll, which drowns the real status changes (TF1 dump 240).
+                                if not searchCode(lock_code, StatusProperties):
+                                    continue
+                                lock_val = StatusDeviceTuya(lock_code)
+                                if lock_val is not None:
+                                    lock_code_used = lock_code
+                                    break
+                            if lock_val is not None:
+                                if lock_code_used in ('closed_opened', 'closed_opened_kit') and isinstance(lock_val, str):
+                                    is_locked = _decode_closed_opened_kit(lock_val) if lock_code_used == 'closed_opened_kit' else None
+                                    if is_locked is None:
+                                        Debug(event='smartlock', message=f"Ignored unrecognised smartlock state payload {lock_code_used} = {lock_val!r} for {_device_name(dev_id)} ({dev_id})")
+                                else:
+                                    is_locked = bool(lock_val) if isinstance(lock_val, (int, float, bool)) else str(lock_val) not in ('0', 'false', 'False', 'open', 'unlocked')
+                                if is_locked is not None:
+                                    UpdateDomoticz(dev_id, 1, bool(not is_locked), int(not is_locked), 0)
+
+                            if not update_select_device('alarm_lock', 2) and searchCode('lock_alarm_kit', StatusProperties):
+                                alarm_val = StatusDeviceTuya('lock_alarm_kit')
+                                if alarm_val is not None:
+                                    UpdateDomoticz(dev_id, 2, '10' if str(alarm_val) not in ('', '0', 'False', 'false', 'None') else '0', 1, 0)
+
+                            for unit, codes in ((3, ('unlock_ble',)), (4, ('unlock_card', 'unlock_card_kit')), (5, ('unlock_fingerprint', 'unlock_fingerprint_kit')), (6, ('unlock_password', 'unlock_password_kit')),
+                                (7, ('unlock_app', 'unlock_phone_remote_kit')), (8, ('unlock_key',)), (9, ('unlock_face',)), (10, ('unlock_hand',)),
+                                (11, ('unlock_temporary', 'unlock_temporary_kit'))):
+                                for code in codes:
+                                    if not searchCode(code, StatusProperties):
+                                        continue
+                                    val = StatusDeviceTuya(code)
+                                    if val is not None:
+                                        is_unlocked = str(val) not in ('', '0', 'False', 'false', 'None')
+                                        UpdateDomoticz(dev_id, unit, bool(is_unlocked), int(is_unlocked), 0)
+                                        break
                             battery_device()
 
                         if dev_type == 'dehumidifier':
@@ -7987,7 +8031,7 @@ def DeviceType(category, product_id=None, product_name=None):
         resultdev = 'wswitch'
     elif category in {'xktyd'}:
         resultdev = 'starlight'
-    elif category in {'ms','jtmspro'}:
+    elif category in {'ms','jtmspro','mk'}:
         resultdev = 'smartlock'
     elif category in {'cs'}:
         resultdev = 'dehumidifier'
