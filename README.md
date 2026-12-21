@@ -262,6 +262,10 @@ The button is meant to be pressed by something outside the plugin, for example:
 
 The buttons are created when the plugin starts, so press Update on the Hardware page after changing the field; "Accept new Hardware Devices" must be enabled in the Domoticz settings at that moment.
 
+### Sync names button
+
+A device renamed in the Tuya / Smart Life app keeps its old name in Domoticz, because the plugin names a unit only when it creates it. The first device ID in **Refresh button for device IDs** also gets a push button named "Tuya: copy device names from app". Pressing it makes one `getdevices()` call and renames the units of every device whose name changed in the app: `Solar AC (Grid W)` becomes `AC salon (Grid W)`. A unit whose name you edited by hand in Domoticz (it no longer starts with the device's old name) is left alone and listed in the log. Nothing else is changed; new devices still need a plugin restart.
+
 [examples/refresh-button](examples/refresh-button) shows how to press the button whenever an OpenWrt router sees the device talk to the Tuya cloud: an nftables counter, a small script on the router and a dzVents script.
 
 ---
