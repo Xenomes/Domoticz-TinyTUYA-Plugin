@@ -4987,7 +4987,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         if createDevice(dev_id, 46) and searchCode('status', StatusProperties) and searchCode('pv_input', StatusProperties):
                             DomoticzEx.Unit(Name=f"{dev['name']} (Operation)", DeviceID=dev_id, Unit=46, Type=243, Subtype=19, Used=1).Create()
                     if dev_type in ('sensor', 'switch/sensor'):
-                        temp = searchCode('va_temperature', StatusProperties) or searchCode('temp_current', StatusProperties) or searchCode('local_temp', StatusProperties) or searchCode('Tin', StatusProperties)
+                        temp = searchCode('va_temperature', StatusProperties) or searchCode('temp_current', StatusProperties) or searchCode('local_temp', StatusProperties) or searchCode('Tin', StatusProperties) or searchCode('temp_indoor', StatusProperties)
                         hum = searchCode('va_humidity', StatusProperties) or searchCode('humidity_value', StatusProperties) or searchCode('local_hum', StatusProperties) or searchCode('humidity', StatusProperties) or searchCode('Hin', StatusProperties)
                         if createDevice(dev_id, 1) and temp:
                             Log(event='log', message='Create Sensor device')
@@ -7258,6 +7258,8 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                 pass
                             elif update_value_device('Tin', 1):
                                 pass
+                            elif update_value_device('temp_indoor', 1):
+                                pass
                             if update_nvalue_device('va_humidity', 2):
                                 pass
                             elif update_nvalue_device('humidity_value', 2):
@@ -7969,6 +7971,10 @@ def DeviceType(category, product_id=None, product_name=None):
         resultdev = 'dimmer'
     elif product_id in {'p6sqiuesvhmhvv4f'}:
         resultdev = 'doorcontact'
+    elif product_id in {'h3nrsprf7facufai'}:
+        # XM Weather forecast mirror: the cloud gives it no usable category, so it is recognised by
+        # product_id and handled as a temperature sensor (temp_indoor, see the sensor blocks)
+        resultdev = 'sensor'
     elif category in {'kg', 'cz', 'pc', 'znjdq', 'szjqr', 'aqcz'}:
         resultdev = 'switch'
     elif category in {'tdq'}:
