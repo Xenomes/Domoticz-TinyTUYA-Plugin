@@ -187,3 +187,4 @@
 | 3.4.3 | Add Solar AC (category kt) power readings and extra switches #239 |
 | 3.4.4 | Add mk TF1 smart lock kit DPs, decode AQAB/AQAC state; keep cloud cache on API error #240 |
 | 3.4.5 | Sync names button: copies device names changed in the Tuya app to the Domoticz units |
+| 3.4.5a | Cloud retry: failed API calls now respect poll interval via attempt timestamp #241 |

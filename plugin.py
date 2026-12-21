@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.5" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.5a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.5</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.5a</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -151,6 +151,11 @@ import locale
 last_update = 0
 last_ip_scan = 0
 TuyaError = None
+# Last cloud call attempt per device (successful or failed) and last success.
+# cloud_status_time keeps the last successful read for cache purposes;
+# cloud_attempt_time rate-limits retries after failed calls (issue #241).
+cloud_status_time = {}
+cloud_attempt_time = {}
 # Filled in onStart(); declared here so helpers can read them safely before
 # the first start (e.g. in a unit test or after a failed onStart).
 testdata = False
@@ -2211,21 +2216,27 @@ def CloudFallback(dev_id, dev_name, now):
     if not isinstance(held, list):
         held = []
 
-    last = cloud_status_time.get(dev_id, 0)
+    last_attempt = cloud_attempt_time.get(dev_id, 0)
+    last_success = cloud_status_time.get(dev_id, 0)
+    last = last_attempt or last_success
     if now - last < synctime:
         # Not due yet: keep what we have and stay online
         Debug(device=dev_id, name=dev_name, event="cloud fallback",
-              message=f"skipped: {int(now - last)}s since last cloud read, interval is {synctime}s")
+              message=f"skipped: {int(now - last)}s since last cloud read/attempt, interval is {synctime}s")
         return held, True
 
+    # Record the attempt before the call so a failed/slow call still respects
+    # the configured poll interval (prevents retrying on every heartbeat).
+    cloud_attempt_time[dev_id] = now
     try:
         cloud = tuya.getstatus(dev_id)
         cloud_status = _valid_cloud_status(cloud)
         if cloud_status is None:
             Debug(device=dev_id, name=dev_name, event="cloud fallback",
                   message=f"failed: API error/empty response {cloud}")
-            # Failed call does not move the timestamp, so the next heartbeat
-            # will try again. Keep held values so the device is not wiped.
+            # Failed call does not move the last-success timestamp, so cached
+            # good readings are kept. The attempt timestamp above prevents a
+            # retry storm on every heartbeat.
             return held, False
         cloud_status_time[dev_id] = now
         # Merge fresh cloud values into the cache so subsequent heartbeats
@@ -2235,8 +2246,7 @@ def CloudFallback(dev_id, dev_name, now):
         return merged, True
     except Exception as e:
         Debug(device=dev_id, name=dev_name, event="cloud fallback", message=f"failed: {e}")
-        # Failed call does not move the timestamp, so the next heartbeat
-        # will try again. Keep held values so the device is not wiped.
+        # Failed call does not move the last-success timestamp; keep held values.
         return held, False
 
 class BasePlugin:
@@ -3965,7 +3975,7 @@ def send_light_state(dev_id, function, switch, work_mode, h, s, v,
 def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
     global tuya, devs, properties, dps_map, result, product_id, TuyaError
     global last_update, last_ip_scan, localtuya, testdata
-    global cloud_status_cache, cloud_status_time
+    global cloud_status_cache, cloud_status_time, cloud_attempt_time
     global FunctionProperties, StatusProperties, ResultValue, dev_type, line
     global synctime, ip_scan_interval
 
@@ -3986,6 +3996,7 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
             localtuya = {}
             cloud_status_cache = {}
             cloud_status_time = {}
+            cloud_attempt_time = {}
             online = True
             TuyaError = None
             line = 0
@@ -4413,20 +4424,24 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                         online = True
                     else:
                         last_cloud = cloud_status_time.get(dev_id, 0)
+                        last_attempt = cloud_attempt_time.get(dev_id, 0)
+                        last_seen = last_attempt or last_cloud
                         # Targeted cloud reads (Pulsar/refresh) are rate-limited per device.
                         # This prevents "chatty" sensors (e.g. heaters reporting temperature
                         # often) from consuming cloud credits with one API call per push.
                         # Manual RefreshDevice() uses force_cloud=True to bypass this.
-                        if (not force_cloud) and target_dev_id and (now - last_cloud < synctime):
+                        if (not force_cloud) and target_dev_id and (now - last_seen < synctime):
                             held = result.get(dev_id)
                             if not isinstance(held, list):
                                 held = []
                             Debug(device=dev_id, name=dev_name, event="cloud poll",
-                                  message=f"skipped: {int(now - last_cloud)}s since last cloud read, interval is {synctime}s (holding last value)")
+                                  message=f"skipped: {int(now - last_seen)}s since last cloud read/attempt, interval is {synctime}s (holding last value)")
                             ResultValue = held
                             online = True
                         else:
-                            Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - last_cloud}")
+                            Debug(event='debug', message=f"Cloud connection to device {dev['name']} id {dev['id']} synctime {now - last_seen}")
+                            # Record attempt before the call so failed calls still respect the interval.
+                            cloud_attempt_time[dev_id] = now
                             try:
                                 cloud = tuya.getstatus(dev_id)
                                 cloud_status = _valid_cloud_status(cloud)
@@ -4434,8 +4449,8 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                                     Debug(device=dev_id, name=dev_name, event="cloud poll",
                                           message=f"API error/empty response {cloud}")
                                     online = False
-                                    # Do not update cloud_status_time or cached result: keep last good readings
-                                    # and let the next poll retry.
+                                    # Do not update last-success timestamp or cached result:
+                                    # keep last good readings. Attempt timestamp prevents a retry storm.
                                     ResultValue = result.get(dev_id) or []
                                     if not isinstance(ResultValue, list):
                                         ResultValue = []
