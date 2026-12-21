@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.4" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.5" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.4</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.5</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -2282,9 +2282,9 @@ class BasePlugin:
                 return
             try:
                 onHandleThread(True, False)
-                # The device list (devs) exists only after the startup poll, so the Refresh buttons
-                # are created here; right after starting the thread it was still missing and
-                # CreateRefreshUnits() returned without creating anything
+                # The device list (devs) exists only after the startup poll, so the Refresh and Sync
+                # names buttons are created here; right after starting the thread it was still missing
+                # and CreateRefreshUnits() returned without creating anything on a fresh start
                 CreateRefreshUnits()
             finally:
                 _handle_lock.release()
@@ -2361,6 +2361,10 @@ class BasePlugin:
         if Unit == REFRESH_UNIT:
             if Command == 'On':
                 RefreshDevice(DeviceID)
+            return
+        if Unit == SYNC_NAMES_UNIT:
+            if Command == 'On':
+                SyncNames()
             return
 
         try:
@@ -9455,14 +9459,101 @@ def setConfigItem(Key=None, Value=None):
 # Refresh button (Mode5): a push button on each listed device that reads just that device from the
 # cloud on demand, e.g. from a dzVents script when the router sees the device talk to the cloud
 REFRESH_UNIT = 200
+# Sync names button: one per plugin, on the first device listed in Mode5. Pressing it renames the units
+# of every device whose name was changed in the Tuya / Smart Life app
+SYNC_NAMES_UNIT = 201
+# The button does not describe the device it sits on, so its name does not follow the device name
+SYNC_NAMES_NAME = 'Tuya: copy device names from app'
 
 def CreateRefreshUnits():
     wanted = [dev_id.strip() for dev_id in (Parameters.get('Mode5') or '').split(',') if dev_id.strip()]
     if not wanted or 'devs' not in globals():
         return
+    sync_holder = wanted[0]
     for dev in devs:
         if dev['id'] in wanted and dev['id'] in Devices and createDevice(dev['id'], REFRESH_UNIT):
             DomoticzEx.Unit(Name=dev['name'] + ' (Refresh)', DeviceID=dev['id'], Unit=REFRESH_UNIT, Type=244, Subtype=73, Switchtype=9, Used=1).Create()
+        if dev['id'] == sync_holder and dev['id'] in Devices:
+            if createDevice(dev['id'], SYNC_NAMES_UNIT):
+                DomoticzEx.Unit(Name=SYNC_NAMES_NAME, DeviceID=dev['id'], Unit=SYNC_NAMES_UNIT, Type=244, Subtype=73, Switchtype=9, Used=1).Create()
+            else:
+                # Earlier versions named it '<device name> (Sync names)'
+                unit = Devices[dev['id']].Units[SYNC_NAMES_UNIT]
+                if str(unit.Name) != SYNC_NAMES_NAME:
+                    unit.Name = SYNC_NAMES_NAME
+                    unit.Update(Log=False, UpdateProperties=True)
+
+_UNIT_SUFFIX = re.compile(r' \(([^()]*)\)$')
+
+def _split_unit_name(name):
+    """'AC salon (Grid W)' -> ('AC salon', ' (Grid W)'); a name without a suffix -> (name, '')."""
+    m = _UNIT_SUFFIX.search(name)
+    return (name[:m.start()], m.group(0)) if m else (name, '')
+
+def SyncNames():
+    """Copy device names changed in the Tuya app to the Domoticz units.
+
+    The plugin names every unit '<device name> (<function>)'. The old device name is the base that
+    most units of the device share. Only units that still carry that base are renamed; a unit
+    whose name was edited by hand in Domoticz keeps it. Does one getdevices() call and changes
+    nothing else.
+    """
+    if globals().get('TuyaError') is not None:
+        Error(event='sync-names', message=TuyaError['Payload'])
+        return
+    if globals().get('tuya') is None or 'devs' not in globals():
+        Error(event='sync-names', message='Sync names: Tuya Cloud is not initialised yet')
+        return
+    try:
+        cloud = tuya.getdevices()
+    except Exception as e:
+        Error(event='sync-names', message=f"Sync names: getdevices() raised an exception ({e})")
+        return
+    if not isinstance(cloud, list) or not cloud:
+        # On failure tinytuya returns an error dict instead of raising
+        Error(event='sync-names', message=f"Sync names: Tuya cloud returned no device list ({cloud})")
+        return
+    # Same lock as the heartbeat poll, Pulsar and RefreshDevice
+    if not _handle_lock.acquire(timeout=10):
+        Error(event='sync-names', message='Sync names: poll busy, names not synchronised')
+        return
+    renamed = skipped = 0
+    try:
+        for cdev in cloud:
+            dev_id, new_name = cdev.get('id'), cdev.get('name')
+            if not dev_id or not new_name or dev_id not in Devices:
+                continue
+            units = Devices[dev_id].Units
+            bases = {}
+            for unit_no, unit in units.items():
+                if unit_no == SYNC_NAMES_UNIT:
+                    continue  # the button has its own fixed name
+                base = _split_unit_name(str(unit.Name))[0]
+                bases[base] = bases.get(base, 0) + 1
+            old_base = max(bases, key=bases.get)
+            for dev in devs:
+                if dev['id'] == dev_id:
+                    dev['name'] = new_name  # units created later get the new name too
+            if old_base == new_name:
+                continue
+            for unit_no, unit in units.items():
+                if unit_no == SYNC_NAMES_UNIT:
+                    continue
+                base, suffix = _split_unit_name(str(unit.Name))
+                if base == new_name:
+                    continue  # already has the new name, e.g. a button created after the rename
+                if base != old_base:
+                    skipped += 1
+                    Log(device=dev_id, unit=unit_no, event='sync-names', message=f"kept '{unit.Name}': name was changed by hand")
+                    continue
+                old_unit_name = str(unit.Name)
+                unit.Name = new_name + suffix
+                unit.Update(Log=False, UpdateProperties=True)
+                renamed += 1
+                Log(device=dev_id, unit=unit_no, event='sync-names', message=f"renamed '{old_unit_name}' -> '{unit.Name}'")
+    finally:
+        _handle_lock.release()
+    Log(event='sync-names', message=f"Sync names done: {renamed} unit(s) renamed, {skipped} kept")
 
 def RefreshDevice(DeviceID):
     if DeviceID in orphaned_devices:

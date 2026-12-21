@@ -1890,7 +1890,29 @@ treating it as motion would pulse the sensor on every poll.
 
 ## Recent Work
 
-### Current (Version 3.4.4)
+### Current (Version 3.4.5)
+
+**Sync names button (Unit 201)**
+
+Names changed in the Tuya app were never copied to Domoticz: unit names
+are set when a unit is created and not touched afterwards.
+
+- `CreateRefreshUnits()` now also creates one push button
+  "Tuya: copy device names from app" (`SYNC_NAMES_UNIT = 201`), only when
+  Mode5 (Refresh button) is in use. It is created once per hardware, on
+  the first device listed in Mode5.
+- `SyncNames()` calls `tuya.getdevices()` once, under `_handle_lock`,
+  and renames units whose name is `<device name> (<suffix>)`.
+- Old base name = the most common base among the device's units
+  (units 200/201 excluded). Only units carrying that base are renamed,
+  units already carrying the new name are skipped silently, and units
+  edited by hand are kept and logged.
+- Rename uses `unit.Name = ...; unit.Update(Log=False, UpdateProperties=True)`
+  (same call as `repairTextPlaceholder`). `dev['name']` in `devs` is updated.
+- Tested live on two renamed devices: 43 units renamed, 1 hand-edited
+  unit kept. Not tested: devices that are cloud-only.
+
+### Version 3.4.4
 
 **Cloud fallback/poll: keep last good readings on Tuya API error**
 
