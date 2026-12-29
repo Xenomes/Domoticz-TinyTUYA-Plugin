@@ -1209,11 +1209,15 @@ def _pulsar_on_message(msg):
                 handled = True
                 continue
 
-            # Humidity: already an integer percentage
+            # Humidity: convert the pushed value to a whole percent using this device's scale
             if code in ('va_humidity', 'humidity_value', 'humidity', 'local_hum', 'Hin'):
                 try:
-                    humidity = int(value)
-                except (TypeError, ValueError):
+                    status = properties.get(dev_id, {}).get('status') or []
+                    spec = next((dp for dp in status if dp.get('code') == code), {})
+                    scale = int(json.loads(spec.get('values') or '{}').get('scale', 0))
+                    percent = float(value) / (10.0 ** scale)
+                    humidity = round(percent) if 0 <= percent <= 100 else None
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError, AttributeError):
                     humidity = None
                 handled = True
                 continue
