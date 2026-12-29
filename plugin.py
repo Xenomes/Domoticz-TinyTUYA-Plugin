@@ -8593,7 +8593,7 @@ def get_scale(device_functions, actual_function_name, raw):
             if unit == 'V' and len(str(max)) >= 4:
                 resultscale = float(raw / 10)
             elif unit == 'W' and len(str(max)) >= 5:
-                resuresultscalelt = float(raw / 10)
+                resultscale = float(raw / 10)
             else:
                 resultscale = int(raw)
         elif scale == 1:
