@@ -7872,7 +7872,9 @@ def onHandleThread(startup, local, target_dev_id=None, force_cloud=False):
                             # update_text_device('fault', 8)
 
                     except Exception as err:
-                        Error(event='error', message=f"Device read failed: {dev.get('name', 'Unknown')} ({dev_id}) line {sys.exc_info()[-1].tb_lineno}")
+                        # The outer line only says which unit update was running; the innermost frame says what broke
+                        inner = traceback.extract_tb(err.__traceback__)[-1]
+                        Error(event='error', message=f"Device read failed: {dev.get('name', 'Unknown')} ({dev_id}) line {sys.exc_info()[-1].tb_lineno}: {type(err).__name__}: {err} (in {inner.name}, line {inner.lineno})")
                         Debug(event='debug', message=f"handleThread: {err} line {sys.exc_info()[-1].tb_lineno}")
 
         # Orphaned devices: present in Domoticz for this hardware
