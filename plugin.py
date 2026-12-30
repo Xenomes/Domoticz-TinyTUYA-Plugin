@@ -3,7 +3,7 @@
 # Author: Xenomes (xenomes@outlook.com)
 #
 """
-<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.5a" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
+<plugin key="tinytuya" name="TinyTUYA" author="Xenomes" version="3.4.6" wikilink="" externallink="https://github.com/Xenomes/Domoticz-TinyTUYA-Plugin.git">
     <description>
         Support forum:
         <a href="https://www.domoticz.com/forum/viewtopic.php?f=65&amp;t=39441">
@@ -11,7 +11,7 @@
         </a>
         <br/><br/>
 
-        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.5a</h2><br/>
+        <h2>TinyTuya Plugin - Hybrid Local / Cloud Control version 3.4.6</h2><br/>
 
         This plugin uses the Tuya IoT Cloud Platform <b>only for initial device discovery, DPS mapping and configuration</b>.
         Once devices are configured, commands and status updates are handled locally using <b>TinyTuya</b> whenever possible.
@@ -1209,11 +1209,15 @@ def _pulsar_on_message(msg):
                 handled = True
                 continue
 
-            # Humidity: already an integer percentage
+            # Humidity: convert the pushed value to a whole percent using this device's scale
             if code in ('va_humidity', 'humidity_value', 'humidity', 'local_hum', 'Hin'):
                 try:
-                    humidity = int(value)
-                except (TypeError, ValueError):
+                    status = properties.get(dev_id, {}).get('status') or []
+                    spec = next((dp for dp in status if dp.get('code') == code), {})
+                    scale = int(json.loads(spec.get('values') or '{}').get('scale', 0))
+                    percent = float(value) / (10.0 ** scale)
+                    humidity = round(percent) if 0 <= percent <= 100 else None
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError, AttributeError):
                     humidity = None
                 handled = True
                 continue
